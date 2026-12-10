@@ -1,0 +1,6 @@
+{
+  "name": "Vale do Cedro — Game Design Document & Production Hub",
+  "description": "Documento de Design de Jogo (GDD) completo e hub de produção interativo para Vale do Cedro: simulação de fazenda 3D Low Poly com horror psicológico rural brasileiro.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
