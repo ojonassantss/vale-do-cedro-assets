@@ -1,24 +1,14 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
-  Gamepad2,
   Sun,
   Moon,
-  Flame,
-  Sprout,
-  Droplets,
   Heart,
   Info,
-  Shield,
-  Sword,
   Backpack,
   X,
-  Sparkles,
   MousePointer,
-  CheckCircle2,
-  AlertTriangle,
-  Shirt,
-  Crown,
   Settings,
   Volume2,
   VolumeX,
@@ -31,50 +21,59 @@ import {
   Pause,
   Package,
   ClipboardList,
+  Coins,
+  Store,
+  Hammer,
 } from 'lucide-react';
+import {
+  FarmObstacle,
+  GameItem,
+  DroppedWorldItem,
+  PlotState,
+  ShopCatalogItem,
+} from '../../game/types';
+import {
+  INITIAL_ANTONIO_CHEST_ITEMS,
+  INITIAL_FARM_OBSTACLES,
+  INITIAL_GOLD_OUROS,
+  INITIAL_PLOTS,
+  VILLAGE_SHOP_ITEMS,
+} from '../../game/farmInitialState';
+import {
+  createAntoniosChest,
+  createBrokenFenceSegments,
+  createDeterioratedBarn,
+  createObstacleMesh,
+  createPlotMesh,
+  createProceduralTextures,
+  createRealisticFarmhouse,
+  createRightHandToolMeshes,
+  createVillageSupplyStall,
+  createWaterWell,
+} from '../../game/proceduralThreeAssets';
+import {
+  buildAmbientFarmNature,
+  EnvGltfPack,
+  loadEnvironmentGltfPack,
+} from '../../game/gltfEnvironmentAssets';
 
-interface PlotState {
-  id: number;
-  x: number;
-  z: number;
-  status: 'dry' | 'watered' | 'planted' | 'grown';
-  cropType: string;
-}
-
-export interface GameItem {
-  id: string;
-  name: string;
-  slotNumber: number;
-  icon: string;
-  count: number;
-  weightKg: number;
-  allowedHand: 'right_only' | 'left_only' | 'both' | 'armor_head' | 'armor_chest' | 'armor_legs' | 'armor_boots' | 'backpack';
-  category: 'Ferramenta' | 'Consumível' | 'Combate' | 'Iluminação' | 'Semente' | 'Armadura' | 'Colheita' | 'Mochila';
-  description: string;
-}
-
-export interface DroppedWorldItem {
-  id: string;
-  item: GameItem;
-  x: number;
-  y: number;
-  z: number;
-  createdAt: number;
-  expiresAt: number;
-}
+export type { GameItem, DroppedWorldItem };
 
 export const PlayablePrototypeSection: React.FC = () => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [health, setHealth] = useState<number>(100);
+  const [goldOuros, setGoldOuros] = useState<number>(INITIAL_GOLD_OUROS);
   const [isNight, setIsNight] = useState<boolean>(false);
   const [lanternOn, setLanternOn] = useState<boolean>(true);
   const [stamina, setStamina] = useState<number>(240);
   const [cornHarvested, setCornHarvested] = useState<number>(0);
   const [pipocaLove, setPipocaLove] = useState<number>(1);
   const [isMochilaOpen, setIsMochilaOpen] = useState<boolean>(false);
+  const [isShopOpen, setIsShopOpen] = useState<boolean>(false);
+  const [shopTab, setShopTab] = useState<'buy' | 'sell'>('buy');
   const [isShieldRaised, setIsShieldRaised] = useState<boolean>(false);
   const [interactionMsg, setInteractionMsg] = useState<string>(
-    'LMB: Mão Direita (Ataque/Ferramenta) | RMB: Mão Esquerda (Lanterna/Escudo/Comida) | WASD: Mover | Espaço: Pular'
+    'Fazenda Santos deteriorada: abra o Baú de Antônio na varanda [E] para pegar suas ferramentas básicas.'
   );
 
   // Settings & Audio state
@@ -91,30 +90,9 @@ export const PlayablePrototypeSection: React.FC = () => {
   const [isPointerLocked, setIsPointerLocked] = useState<boolean>(false);
   const [isFreeLookActive, setIsFreeLookActive] = useState<boolean>(false);
 
-  // Equipment state: Itens em uso saem da mochila geral e ficam fixados no personagem!
-  const [equippedRight, setEquippedRight] = useState<GameItem | null>({
-    id: 'item-enxada',
-    name: 'Enxada de Ferro',
-    slotNumber: 1,
-    icon: '⛏️',
-    count: 1,
-    weightKg: 2.5,
-    allowedHand: 'right_only',
-    category: 'Ferramenta',
-    description: 'Obrigatória na MÃO DIREITA para arar a terra.',
-  });
-
-  const [equippedLeft, setEquippedLeft] = useState<GameItem | null>({
-    id: 'item-lanterna',
-    name: 'Lanterna de Latão',
-    slotNumber: 5,
-    icon: '🏮',
-    count: 1,
-    weightKg: 1.2,
-    allowedHand: 'left_only',
-    category: 'Iluminação',
-    description: 'Lanterna a óleo acionada com o clique direito (RMB).',
-  });
+  // Equipment state: Luca começa com as mãos vazias e busca as ferramentas no Baú de Antônio Santos
+  const [equippedRight, setEquippedRight] = useState<GameItem | null>(null);
+  const [equippedLeft, setEquippedLeft] = useState<GameItem | null>(null);
 
   const [equippedHead, setEquippedHead] = useState<GameItem | null>({
     id: 'armor-chapeu',
@@ -195,127 +173,22 @@ export const PlayablePrototypeSection: React.FC = () => {
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
 
-  // Baú Rústico da Fazenda (Pilha máxima: 48 por slot)
+  // Baú Inicial de Antônio Santos (Pilha máxima: 48 por slot)
   const [isChestOpen, setIsChestOpen] = useState<boolean>(false);
-  const [chestItems, setChestItems] = useState<GameItem[]>([
-    {
-      id: 'chest-item-milho-1',
-      name: 'Milho Crioulo',
-      slotNumber: 1,
-      icon: '🌽',
-      count: 48, // Pilha máxima no baú = 48!
-      weightKg: 0.15,
-      allowedHand: 'both',
-      category: 'Colheita',
-      description: 'Espigas secas de milho crioulo. Pilha máxima no baú: 48 por slot.',
-    },
-    {
-      id: 'chest-item-milho-2',
-      name: 'Milho Crioulo',
-      slotNumber: 2,
-      icon: '🌽',
-      count: 16, // Começou a empilhar no próximo espaço vazio ao atingir 48!
-      weightKg: 0.15,
-      allowedHand: 'both',
-      category: 'Colheita',
-      description: 'Espigas secas de milho crioulo. Pilha máxima no baú: 48 por slot.',
-    },
-    {
-      id: 'chest-item-madeira',
-      name: 'Tábuas de Cedro',
-      slotNumber: 3,
-      icon: '🪵',
-      count: 32,
-      weightKg: 1.2,
-      allowedHand: 'both',
-      category: 'Ferramenta',
-      description: 'Tábuas de madeira de cedro para construção.',
-    },
-    {
-      id: 'chest-item-semente-reserva',
-      name: 'Sementes de Milho',
-      slotNumber: 4,
-      icon: '🌱',
-      count: 48,
-      weightKg: 0.5,
-      allowedHand: 'both',
-      category: 'Semente',
-      description: 'Sementes crioulas reservadas no baú da fazenda.',
-    },
-  ]);
+  const [chestItems, setChestItems] = useState<GameItem[]>(INITIAL_ANTONIO_CHEST_ITEMS);
 
   // Placas de Animais do Mapa ('coop' = galinheiro | 'barn' = celeiro | null)
   const [activeSign, setActiveSign] = useState<'coop' | 'barn' | null>(null);
 
-  // Mochila (Inventário Geral): contém apenas itens que NÃO estão sendo usados pelo personagem!
-  const [inventory, setInventory] = useState<GameItem[]>([
-    {
-      id: 'item-regador',
-      name: 'Regador de Cobre',
-      slotNumber: 2,
-      icon: '💧',
-      count: 1,
-      weightKg: 1.8,
-      allowedHand: 'right_only',
-      category: 'Ferramenta',
-      description: 'Obrigatório na MÃO DIREITA para irrigar as leiras aradas.',
-    },
-    {
-      id: 'item-sementes',
-      name: 'Sementes de Milho',
-      slotNumber: 3,
-      icon: '🌽',
-      count: 24,
-      weightKg: 0.6,
-      allowedHand: 'both',
-      category: 'Semente',
-      description: 'Obrigatória na MÃO (direita ou esquerda) para semear o solo.',
-    },
-    {
-      id: 'item-espada',
-      name: 'Espada Rústica',
-      slotNumber: 4,
-      icon: '⚔️',
-      count: 1,
-      weightKg: 3.2,
-      allowedHand: 'right_only',
-      category: 'Combate',
-      description: 'Arma de ataque corpo a corpo usada na mão direita com clique esquerdo (LMB).',
-    },
-    {
-      id: 'item-escudo',
-      name: 'Escudo de Cedro',
-      slotNumber: 6,
-      icon: '🛡️',
-      count: 1,
-      weightKg: 3.8,
-      allowedHand: 'left_only',
-      category: 'Combate',
-      description: 'Erguido na mão esquerda com RMB para bloquear ataques de monstros.',
-    },
-    {
-      id: 'item-comida',
-      name: 'Pão de Queijo',
-      slotNumber: 7,
-      icon: '🧀',
-      count: 5,
-      weightKg: 0.5,
-      allowedHand: 'left_only',
-      category: 'Consumível',
-      description: 'Consumido na mão esquerda com RMB. Restaura +45 de estamina.',
-    },
-    {
-      id: 'item-tocha',
-      name: 'Tocha Rústica',
-      slotNumber: 8,
-      icon: '🔥',
-      count: 4,
-      weightKg: 0.8,
-      allowedHand: 'left_only',
-      category: 'Iluminação',
-      description: 'Tocha de resina vegetal usada na mão esquerda com RMB.',
-    },
-  ]);
+  // Obstáculos da Fazenda Abandonada e Progresso de Limpeza
+  const [obstaclesCount, setObstaclesCount] = useState<{ cleared: number; total: number }>({
+    cleared: 0,
+    total: INITIAL_FARM_OBSTACLES.length,
+  });
+  const [nearbyPrompt, setNearbyPrompt] = useState<string | null>(null);
+
+  // Mochila (Inventário Geral): começa vazia — o jogador pega suas ferramentas iniciais no Baú de Antônio!
+  const [inventory, setInventory] = useState<GameItem[]>([]);
 
   // IDs convenientes para o Three.js e compatibilidade
   const rightHandItem = equippedRight?.id || '';
@@ -353,15 +226,24 @@ export const PlayablePrototypeSection: React.FC = () => {
     isNight: boolean;
     rightHandItem: string;
     leftHandItem: string;
+    headArmor: string;
+    chestArmor: string;
+    legsArmor: string;
+    bootsArmor: string;
+    isShieldRaised: boolean;
     equippedBackpack: boolean;
     droppedWorldItems: DroppedWorldItem[];
     isMochilaOpen: boolean;
     isSettingsOpen: boolean;
     isChestOpen: boolean;
+    isShopOpen: boolean;
     isSignOpen: boolean;
     mouseSensitivity: number;
     invertMouseY: boolean;
     plots: PlotState[];
+    plotsVersion: number;
+    obstacles: FarmObstacle[];
+    obstaclesVersion: number;
     isFreeLook: boolean;
     freeLookOriginYaw: number;
     freeLookOriginPitch: number;
@@ -378,22 +260,26 @@ export const PlayablePrototypeSection: React.FC = () => {
     lastMouseY: 0,
     lanternOn: true,
     isNight: false,
-    rightHandItem: 'item-enxada',
-    leftHandItem: 'item-lanterna',
+    rightHandItem: '',
+    leftHandItem: '',
+    headArmor: 'armor-chapeu',
+    chestArmor: 'armor-macacao',
+    legsArmor: 'armor-calca-jeans',
+    bootsArmor: 'armor-botina',
+    isShieldRaised: false,
     equippedBackpack: true,
     droppedWorldItems: [],
     isMochilaOpen: false,
     isSettingsOpen: false,
     isChestOpen: false,
+    isShopOpen: false,
     isSignOpen: false,
     mouseSensitivity: 1.0,
     invertMouseY: false,
-    plots: [
-      { id: 1, x: -3, z: 2, status: 'dry', cropType: 'Milho Crioulo' },
-      { id: 2, x: -1, z: 2, status: 'watered', cropType: 'Milho Crioulo' },
-      { id: 3, x: 1, z: 2, status: 'planted', cropType: 'Milho Crioulo' },
-      { id: 4, x: 3, z: 2, status: 'grown', cropType: 'Milho Crioulo' },
-    ],
+    plots: INITIAL_PLOTS.map((p) => ({ ...p })),
+    plotsVersion: 0,
+    obstacles: INITIAL_FARM_OBSTACLES.map((o) => ({ ...o })),
+    obstaclesVersion: 0,
     isFreeLook: false,
     freeLookOriginYaw: 0,
     freeLookOriginPitch: 0.35,
@@ -562,6 +448,15 @@ export const PlayablePrototypeSection: React.FC = () => {
     gameStateRef.current.isMochilaOpen = isMochilaOpen;
   }, [isMochilaOpen]);
 
+  const inventoryRef = useRef<GameItem[]>(inventory);
+  inventoryRef.current = inventory;
+  const equippedRightRef = useRef<GameItem | null>(equippedRight);
+  equippedRightRef.current = equippedRight;
+  const equippedLeftRef = useRef<GameItem | null>(equippedLeft);
+  equippedLeftRef.current = equippedLeft;
+  const maxBackpackSlotsRef = useRef<number>(maxBackpackSlots);
+  maxBackpackSlotsRef.current = maxBackpackSlots;
+
   useEffect(() => {
     gameStateRef.current.isSettingsOpen = isSettingsOpen;
   }, [isSettingsOpen]);
@@ -569,6 +464,10 @@ export const PlayablePrototypeSection: React.FC = () => {
   useEffect(() => {
     gameStateRef.current.isChestOpen = isChestOpen;
   }, [isChestOpen]);
+
+  useEffect(() => {
+    gameStateRef.current.isShopOpen = isShopOpen;
+  }, [isShopOpen]);
 
   useEffect(() => {
     gameStateRef.current.isSignOpen = activeSign !== null;
@@ -582,18 +481,54 @@ export const PlayablePrototypeSection: React.FC = () => {
   useEffect(() => {
     gameStateRef.current.rightHandItem = rightHandItem;
     gameStateRef.current.leftHandItem = leftHandItem;
+    gameStateRef.current.headArmor = headArmor;
+    gameStateRef.current.chestArmor = chestArmor;
+    gameStateRef.current.legsArmor = legsArmor;
+    gameStateRef.current.bootsArmor = bootsArmor;
+    gameStateRef.current.isShieldRaised = isShieldRaised;
     gameStateRef.current.equippedBackpack = !!equippedBackpack;
     gameStateRef.current.droppedWorldItems = droppedWorldItems;
-  }, [rightHandItem, leftHandItem, equippedBackpack, droppedWorldItems]);
+  }, [
+    rightHandItem,
+    leftHandItem,
+    headArmor,
+    chestArmor,
+    legsArmor,
+    bootsArmor,
+    isShieldRaised,
+    equippedBackpack,
+    droppedWorldItems,
+  ]);
 
-  // Libera o cursor do mouse automaticamente ao abrir Mochila, Baú, Placa ou Configurações
+  // Libera o cursor do mouse automaticamente ao abrir Mochila, Baú, Banca, Placa ou Configurações
   useEffect(() => {
-    if (isMochilaOpen || isChestOpen || isSettingsOpen || activeSign !== null) {
+    if (isMochilaOpen || isChestOpen || isShopOpen || isSettingsOpen || activeSign !== null) {
       if (document.pointerLockElement) {
         document.exitPointerLock();
       }
     }
-  }, [isMochilaOpen, isChestOpen, isSettingsOpen, activeSign]);
+  }, [isMochilaOpen, isChestOpen, isShopOpen, isSettingsOpen, activeSign]);
+
+  // Crescimento progressivo das plantações irrigadas (Regra Zero Morte: seca apenas pausa o crescimento)
+  useEffect(() => {
+    const growthTimer = window.setInterval(() => {
+      let changed = false;
+      for (const plot of gameStateRef.current.plots) {
+        if (plot.status === 'planted' && plot.growthProgress > 0) {
+          const speed = plot.fertilized ? 22 : 12;
+          plot.growthProgress = Math.min(100, plot.growthProgress + speed);
+          if (plot.growthProgress >= 100) {
+            plot.status = 'grown';
+          }
+          changed = true;
+        }
+      }
+      if (changed) {
+        gameStateRef.current.plotsVersion += 1;
+      }
+    }, 1000);
+    return () => window.clearInterval(growthTimer);
+  }, []);
 
   // Expiração automática dos itens dropados após 30 segundos no chão
   useEffect(() => {
@@ -935,15 +870,13 @@ export const PlayablePrototypeSection: React.FC = () => {
     if (!item) return;
 
     const isAllowedInLeft =
-      item.id === 'item-sementes' ||
-      item.id === 'item-escudo' ||
-      item.id === 'item-lanterna' ||
-      item.id === 'item-tocha' ||
-      item.id === 'item-comida';
+      item.allowedHand === 'left_only' ||
+      item.category === 'Semente' ||
+      item.category === 'Fertilizante';
 
     if (!isAllowedInLeft) {
       setInteractionMsg(
-        `⚠️ A mão esquerda aceita apenas sementes, escudos, tochas/lanternas e comidas/bebidas! "${item.name}" pertence à mão direita.`
+        `⚠️ A mão esquerda aceita apenas sementes, fertilizantes, escudos, tochas/lanternas e comidas! "${item.name}" pertence à mão direita.`
       );
       return;
     }
@@ -1338,34 +1271,114 @@ export const PlayablePrototypeSection: React.FC = () => {
 
   // Consume Food
   const eatFood = () => {
-    // 1. Verifica na mão esquerda
-    if (equippedLeft?.id === 'item-comida') {
+    const isFood = (item: GameItem | null) =>
+      !!item && (item.id === 'item-comida' || item.name === 'Pão de Queijo' || item.category === 'Consumível');
+
+    if (isFood(equippedLeftRef.current)) {
+      const current = equippedLeftRef.current!;
       setStamina((st) => Math.min(250, st + 45));
       setHealth((hp) => Math.min(100, hp + 15));
       playSfx('harvest');
-      if (equippedLeft.count > 1) {
-        setEquippedLeft({ ...equippedLeft, count: equippedLeft.count - 1 });
+      if (current.count > 1) {
+        setEquippedLeft({ ...current, count: current.count - 1 });
       } else {
         setEquippedLeft(null);
       }
-      setInteractionMsg('🧀 Você comeu um delicioso Pão de Queijo da mão esquerda! (+45 Estamina e +15 Vida)');
+      setInteractionMsg(`🧀 Você comeu ${current.name} da mão esquerda! (+45 Estamina e +15 Vida)`);
       return;
     }
 
-    // 2. Verifica na mochila
-    const food = inventory.find((i) => i.id === 'item-comida');
-    if (food && food.count > 0) {
+    const food = inventoryRef.current.find((i) => isFood(i) && i.count > 0);
+    if (food) {
       setStamina((st) => Math.min(250, st + 45));
       setHealth((hp) => Math.min(100, hp + 15));
       playSfx('harvest');
       setInventory((prev) =>
         prev
-          .map((it) => (it.id === 'item-comida' ? { ...it, count: it.count - 1 } : it))
+          .map((it) => (it.id === food.id ? { ...it, count: it.count - 1 } : it))
           .filter((it) => it.count > 0)
       );
-      setInteractionMsg('🧀 Você comeu um delicioso Pão de Queijo! (+45 Estamina e +15 Vida restauradas)');
+      setInteractionMsg(`🧀 Você comeu ${food.name}! (+45 Estamina e +15 Vida restauradas)`);
     } else {
       setInteractionMsg('⚠️ Você não tem mais comida para consumir.');
+    }
+  };
+
+  // Adiciona recurso/colheita/semente ao inventário (máx 24/slot, sem alterar capacidade; excedente cai como drop 30s)
+  const addItemToInventoryOrDrop = (
+    template: Omit<GameItem, 'id' | 'slotNumber' | 'count'>,
+    qty: number
+  ): { stored: number; dropped: number } => {
+    const limitSlots = maxBackpackSlotsRef.current;
+    let remaining = qty;
+    const nextInv = [...inventoryRef.current];
+    const isStackable =
+      template.category === 'Colheita' ||
+      template.category === 'Recurso' ||
+      template.category === 'Semente' ||
+      template.category === 'Fertilizante' ||
+      template.category === 'Consumível' ||
+      template.category === 'Iluminação';
+
+    if (isStackable) {
+      for (let i = 0; i < nextInv.length && remaining > 0; i++) {
+        if (nextInv[i].name === template.name && nextInv[i].count < 24) {
+          const space = 24 - nextInv[i].count;
+          const add = Math.min(space, remaining);
+          nextInv[i] = { ...nextInv[i], count: nextInv[i].count + add };
+          remaining -= add;
+        }
+      }
+    }
+
+    while (remaining > 0 && nextInv.length < limitSlots) {
+      const freeSlot = getNextFreeBackpackSlot(nextInv, limitSlots);
+      const chunk = isStackable ? Math.min(24, remaining) : 1;
+      nextInv.push({
+        ...template,
+        id: `item-${template.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}-${Math.random().toString(36).slice(2, 5)}`,
+        slotNumber: freeSlot,
+        count: chunk,
+      });
+      remaining -= chunk;
+    }
+
+    inventoryRef.current = nextInv;
+    setInventory(nextInv);
+
+    if (remaining > 0) {
+      dropItemAtPlayer({
+        ...template,
+        id: `drop-overflow-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        slotNumber: 1,
+        count: remaining,
+      });
+    }
+
+    return { stored: qty - remaining, dropped: remaining };
+  };
+
+  // Consome 1 unidade do item equipado na mão (sementes / fertilizantes)
+  const consumeOneFromHand = (hand: 'right' | 'left') => {
+    const target = hand === 'right' ? equippedRightRef.current : equippedLeftRef.current;
+    if (!target) return;
+    if (target.count > 1) {
+      const updated = { ...target, count: target.count - 1 };
+      if (hand === 'right') {
+        equippedRightRef.current = updated;
+        setEquippedRight(updated);
+      } else {
+        equippedLeftRef.current = updated;
+        setEquippedLeft(updated);
+      }
+    } else {
+      if (hand === 'right') {
+        equippedRightRef.current = null;
+        setEquippedRight(null);
+      } else {
+        equippedLeftRef.current = null;
+        setEquippedLeft(null);
+      }
     }
   };
 
@@ -1376,7 +1389,6 @@ export const PlayablePrototypeSection: React.FC = () => {
     const itemId = e.dataTransfer.getData('text/plain') || draggedItemId;
     if (!itemId) return;
 
-    // Se estiver equipado
     if (equippedRight?.id === itemId) {
       setEquippedRight({ ...equippedRight, slotNumber: targetSlotNumber });
       playSfx('equip');
@@ -1390,7 +1402,6 @@ export const PlayablePrototypeSection: React.FC = () => {
       return;
     }
 
-    // Se estiver na mochila
     setInventory((prev) => {
       const draggedItem = prev.find((i) => i.id === itemId);
       if (!draggedItem) return prev;
@@ -1415,48 +1426,110 @@ export const PlayablePrototypeSection: React.FC = () => {
     setInteractionMsg(`🔄 Atalho #${targetSlotNumber} da barra de ferramentas atualizado!`);
   };
 
-  // Colheita de Milho: Máximo de 24 milhos por slot na mochila
-  const harvestCorn = () => {
-    setInventory((prev) => {
-      let added = false;
-      const next = prev.map((item) => {
-        if (!added && item.name === 'Milho Crioulo' && item.count < 24) {
-          added = true;
-          return { ...item, count: item.count + 1 };
-        }
-        return item;
-      });
+  // Colheita genérica de canteiro (Milho, Feijão ou Mandioca; fertilizante rende o dobro)
+  const harvestPlot = (plotId: number) => {
+    const plot = gameStateRef.current.plots.find((p) => p.id === plotId);
+    if (!plot || plot.status !== 'grown') return;
 
-      if (added) {
-        playSfx('harvest');
-        setInteractionMsg('🌽 Espiga de Milho Crioulo colhida e guardada na mochila (máx 24/slot)!');
-        return next;
-      }
+    const cropName = plot.cropType || 'Milho Crioulo';
+    const isBean = cropName.includes('Feijão');
+    const isCassava = cropName.includes('Mandioca');
+    const icon = isBean ? '🫘' : isCassava ? '🥔' : '🌽';
+    const sellValue = isBean ? 28 : isCassava ? 34 : 24;
+    const yieldQty = plot.fertilized ? 2 : 1;
 
-      if (prev.length < maxBackpackSlots) {
-        const freeSlot = getNextFreeBackpackSlot(prev, maxBackpackSlots);
-        const newCorn: GameItem = {
-          id: `item-milho-${Date.now()}`,
-          name: 'Milho Crioulo',
-          slotNumber: freeSlot,
-          icon: '🌽',
-          count: 1,
-          weightKg: 0.2,
-          allowedHand: 'both',
-          category: 'Colheita',
-          description: 'Espiga de milho crioulo recém-colhida. Pilha máxima na mochila: 24.',
-        };
-        playSfx('harvest');
-        setInteractionMsg(`🌽 Novo lote de Milho Crioulo iniciado no slot #${freeSlot} da mochila (1/24)!`);
-        return [...prev, newCorn];
-      }
+    const { stored, dropped } = addItemToInventoryOrDrop(
+      {
+        name: cropName,
+        icon,
+        weightKg: 0.25,
+        allowedHand: 'both',
+        category: 'Colheita',
+        sellValueOuros: sellValue,
+        description: `Colheita fresca de ${cropName}. Valor na banca: ${sellValue} Ouros (provisório).`,
+      },
+      yieldQty
+    );
 
-      setInteractionMsg('⚠️ Mochila cheia! Limite de 24 milhos por slot atingido. Guarde sua colheita no Baú da Fazenda.');
-      return prev;
-    });
+    plot.status = 'dry';
+    plot.cropType = '';
+    plot.fertilized = false;
+    plot.growthProgress = 0;
+    gameStateRef.current.plotsVersion += 1;
+
+    setCornHarvested((c) => c + yieldQty);
+    playSfx('harvest');
+    if (dropped > 0) {
+      setInteractionMsg(
+        `${icon} Colheu ${yieldQty}x ${cropName}! (${stored} na mochila, ${dropped} caiu no chão por 30s).`
+      );
+    } else {
+      setInteractionMsg(
+        `${icon} Colheu ${yieldQty}x ${cropName} e guardou na mochila (máx 24/slot)!`
+      );
+    }
   };
 
-  // Transferir quantidade específica de item da Mochila para o Baú
+  // Economia Inicial: Comprar item na Banca Rural usando OUROS (nunca reais)
+  const buyShopItem = (shopItem: ShopCatalogItem) => {
+    if (goldOuros < shopItem.priceOuros) {
+      playSfx('click');
+      setInteractionMsg(
+        `⚠️ Ouros insuficientes! "${shopItem.name}" custa ${shopItem.priceOuros} Ouros (você tem ${goldOuros} Ouros).`
+      );
+      return;
+    }
+
+    const canStack = inventoryRef.current.some(
+      (i) => i.name === shopItem.name && i.count < 24
+    );
+    if (!canStack && inventoryRef.current.length >= maxBackpackSlotsRef.current) {
+      playSfx('click');
+      setInteractionMsg(
+        `⚠️ Mochila lotada (${inventoryRef.current.length}/${maxBackpackSlotsRef.current})! Libere espaço antes de comprar.`
+      );
+      return;
+    }
+
+    setGoldOuros((g) => g - shopItem.priceOuros);
+    addItemToInventoryOrDrop(
+      {
+        name: shopItem.name,
+        icon: shopItem.icon,
+        weightKg: shopItem.weightKg,
+        allowedHand: shopItem.allowedHand,
+        category: shopItem.category,
+        cropId: shopItem.cropId,
+        sellValueOuros: shopItem.sellValueOuros,
+        description: shopItem.description,
+      },
+      1
+    );
+    playSfx('harvest');
+    setInteractionMsg(
+      `🪙 Comprou 1x "${shopItem.name}" por ${shopItem.priceOuros} Ouros!`
+    );
+  };
+
+  // Vender colheitas e recursos obtidos na fazenda por OUROS
+  const sellInventoryItem = (itemId: string, amount: number) => {
+    const item = inventoryRef.current.find((i) => i.id === itemId);
+    if (!item || !item.sellValueOuros || item.sellValueOuros <= 0) return;
+
+    const qty = Math.max(1, Math.min(item.count, amount));
+    const earned = qty * item.sellValueOuros;
+
+    setInventory((prev) =>
+      prev
+        .map((i) => (i.id === itemId ? { ...i, count: i.count - qty } : i))
+        .filter((i) => i.count > 0)
+    );
+    setGoldOuros((g) => g + earned);
+    playSfx('harvest');
+    setInteractionMsg(`🪙 Vendeu ${qty}x "${item.name}" por +${earned} Ouros!`);
+  };
+
+  // Transferir quantidade específica de item da Mochila para o Baú (preservando metadados das ferramentas)
   const storeQuantityInChest = (itemId: string, amount: number) => {
     const item = inventory.find((i) => i.id === itemId);
     if (!item) return;
@@ -1488,15 +1561,13 @@ export const PlayablePrototypeSection: React.FC = () => {
 
         const chunk = Math.min(48, countToStore);
         nextChest.push({
-          id: `chest-${item.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}`,
-          name: item.name,
+          ...item,
+          id:
+            item.toolRole || item.id.startsWith('item-')
+              ? item.id
+              : `chest-${item.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}`,
           slotNumber: freeSlot,
-          icon: item.icon,
           count: chunk,
-          weightKg: item.weightKg,
-          allowedHand: item.allowedHand,
-          category: item.category,
-          description: item.description,
         });
         countToStore -= chunk;
       }
@@ -1511,7 +1582,7 @@ export const PlayablePrototypeSection: React.FC = () => {
     );
 
     playSfx('equip');
-    setInteractionMsg(`📦 Guardado x${qty} "${item.name}" no Baú da Fazenda (máx 48 por slot)!`);
+    setInteractionMsg(`📦 Guardado x${qty} "${item.name}" no Baú de Antônio (máx 48 por slot)!`);
   };
 
   // Guardar Todos os Itens da Mochila no Baú
@@ -1522,7 +1593,7 @@ export const PlayablePrototypeSection: React.FC = () => {
     }
 
     setChestItems((prevChest) => {
-      let nextChest = [...prevChest];
+      const nextChest = [...prevChest];
       const remainingInv: GameItem[] = [];
 
       for (const item of inventory) {
@@ -1545,15 +1616,13 @@ export const PlayablePrototypeSection: React.FC = () => {
 
           const chunk = Math.min(48, countToStore);
           nextChest.push({
-            id: `chest-${item.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}`,
-            name: item.name,
+            ...item,
+            id:
+              item.toolRole || item.id.startsWith('item-')
+                ? item.id
+                : `chest-${item.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}`,
             slotNumber: freeSlot,
-            icon: item.icon,
             count: chunk,
-            weightKg: item.weightKg,
-            allowedHand: item.allowedHand,
-            category: item.category,
-            description: item.description,
           });
           countToStore -= chunk;
         }
@@ -1565,7 +1634,7 @@ export const PlayablePrototypeSection: React.FC = () => {
 
       setInventory(remainingInv);
       playSfx('equip');
-      setInteractionMsg('📦 Todos os itens possíveis foram guardados no Baú da Fazenda!');
+      setInteractionMsg('📦 Todos os itens possíveis foram guardados no Baú de Antônio!');
       return nextChest;
     });
   };
@@ -1579,9 +1648,8 @@ export const PlayablePrototypeSection: React.FC = () => {
 
     setInventory((prevInv) => {
       let countToTransfer = qty;
-      let nextInv = [...prevInv];
+      const nextInv = [...prevInv];
 
-      // Procura slots com o mesmo nome e count < 24
       for (let i = 0; i < nextInv.length; i++) {
         if (nextInv[i].name === chestItem.name && nextInv[i].count < 24) {
           const space = 24 - nextInv[i].count;
@@ -1592,7 +1660,6 @@ export const PlayablePrototypeSection: React.FC = () => {
         }
       }
 
-      // Cria novos slots na mochila caso haja espaço (< maxBackpackSlots)
       while (countToTransfer > 0) {
         if (nextInv.length >= maxBackpackSlots) {
           setInteractionMsg(`⚠️ Mochila cheia! Limite de ${maxBackpackSlots} slots atingido.`);
@@ -1601,15 +1668,13 @@ export const PlayablePrototypeSection: React.FC = () => {
         const freeSlot = getNextFreeBackpackSlot(nextInv, maxBackpackSlots);
         const chunk = Math.min(24, countToTransfer);
         nextInv.push({
-          id: `item-${chestItem.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}`,
-          name: chestItem.name,
+          ...chestItem,
+          id:
+            chestItem.toolRole || chestItem.id.startsWith('item-')
+              ? chestItem.id
+              : `item-${chestItem.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}`,
           slotNumber: freeSlot,
-          icon: chestItem.icon,
           count: chunk,
-          weightKg: chestItem.weightKg,
-          allowedHand: chestItem.allowedHand,
-          category: chestItem.category,
-          description: chestItem.description,
         });
         countToTransfer -= chunk;
       }
@@ -1622,7 +1687,7 @@ export const PlayablePrototypeSection: React.FC = () => {
             .filter((c) => c.count > 0)
         );
         playSfx('equip');
-        setInteractionMsg(`🎒 Retirado x${transferred} "${chestItem.name}" do Baú para a Mochila!`);
+        setInteractionMsg(`🎒 Retirado x${transferred} "${chestItem.name}" do Baú de Antônio para a Mochila!`);
       }
 
       return nextInv;
@@ -1637,7 +1702,7 @@ export const PlayablePrototypeSection: React.FC = () => {
     }
 
     setInventory((prevInv) => {
-      let currentInv = [...prevInv];
+      const currentInv = [...prevInv];
       const remainingChest: GameItem[] = [];
 
       for (const chestItem of chestItems) {
@@ -1657,15 +1722,13 @@ export const PlayablePrototypeSection: React.FC = () => {
           const freeSlot = getNextFreeBackpackSlot(currentInv, maxBackpackSlots);
           const chunk = Math.min(24, countToTransfer);
           currentInv.push({
-            id: `item-${chestItem.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}`,
-            name: chestItem.name,
+            ...chestItem,
+            id:
+              chestItem.toolRole || chestItem.id.startsWith('item-')
+                ? chestItem.id
+                : `item-${chestItem.name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${freeSlot}`,
             slotNumber: freeSlot,
-            icon: chestItem.icon,
             count: chunk,
-            weightKg: chestItem.weightKg,
-            allowedHand: chestItem.allowedHand,
-            category: chestItem.category,
-            description: chestItem.description,
           });
           countToTransfer -= chunk;
         }
@@ -1678,9 +1741,9 @@ export const PlayablePrototypeSection: React.FC = () => {
       setChestItems(remainingChest);
       playSfx('harvest');
       if (remainingChest.length === 0) {
-        setInteractionMsg('📦 Todos os itens do Baú foram transferidos com sucesso para a Mochila!');
+        setInteractionMsg('📦 Todas as ferramentas e itens do Baú de Antônio foram transferidos para a Mochila!');
       } else {
-        setInteractionMsg('⚠️ Mochila cheia! Foram transferidos todos os itens possíveis, o excedente permaneceu no Baú.');
+        setInteractionMsg('⚠️ Mochila cheia! Foram transferidos os itens possíveis, o restante permaneceu no Baú.');
       }
 
       return currentInv;
@@ -1701,7 +1764,12 @@ export const PlayablePrototypeSection: React.FC = () => {
     unequipFromRightHand,
     unequipFromLeftHand,
     eatFood,
-    harvestCorn,
+    harvestPlot,
+    addItemToInventoryOrDrop,
+    consumeOneFromHand,
+    setObstaclesCount,
+    setNearbyPrompt,
+    playSfx,
   });
   actionRefs.current = {
     equippedRight,
@@ -1716,7 +1784,12 @@ export const PlayablePrototypeSection: React.FC = () => {
     unequipFromRightHand,
     unequipFromLeftHand,
     eatFood,
-    harvestCorn,
+    harvestPlot,
+    addItemToInventoryOrDrop,
+    consumeOneFromHand,
+    setObstaclesCount,
+    setNearbyPrompt,
+    playSfx,
   };
 
   useEffect(() => {
@@ -1734,13 +1807,13 @@ export const PlayablePrototypeSection: React.FC = () => {
     })();
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(isNight ? 0x070b12 : 0xd8e8f8);
-    scene.fog = new THREE.FogExp2(isNight ? 0x070b12 : 0xd8e8f8, 0.025);
+    scene.background = new THREE.Color(isNight ? 0x070b12 : 0xcbe0f2);
+    scene.fog = new THREE.FogExp2(isNight ? 0x070b12 : 0xcbe0f2, 0.02);
 
     const width = container.clientWidth || 800;
-    const height = 480;
+    const height = 490;
 
-    const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 140);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
@@ -1751,223 +1824,196 @@ export const PlayablePrototypeSection: React.FC = () => {
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.02;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Lights
-    const hemiLight = new THREE.HemisphereLight(0xfff3e0, 0x3d4a36, 0.6);
+    // Iluminação IBL + Luz Natural do Vale
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTexture;
+
+    const hemiLight = new THREE.HemisphereLight(0xfff5e4, 0x3b4932, 0.65);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xfffaed, 1.2);
-    dirLight.position.set(12, 18, 10);
+    const dirLight = new THREE.DirectionalLight(0xfff7e2, 1.35);
+    dirLight.position.set(14, 22, 12);
     dirLight.castShadow = !isSoftwareGl;
     dirLight.shadow.mapSize.width = 1024;
     dirLight.shadow.mapSize.height = 1024;
-    const d = 15;
+    const d = 20;
     dirLight.shadow.camera.left = -d;
     dirLight.shadow.camera.right = d;
     dirLight.shadow.camera.top = d;
     dirLight.shadow.camera.bottom = -d;
     scene.add(dirLight);
 
-    // Ground
-    const groundGeo = new THREE.PlaneGeometry(60, 60, 32, 32);
-    const groundMat = new THREE.MeshStandardMaterial({ color: 0x475f32, roughness: 0.9, flatShading: true });
+    const maxAnisotropy = isSoftwareGl ? 1 : Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    const textures = createProceduralTextures(maxAnisotropy);
+    const castShadow = !isSoftwareGl;
+
+    // Solo natural irregular com textura procedural
+    const groundGeo = new THREE.PlaneGeometry(76, 76, 36, 36);
+    const posAttr = groundGeo.attributes.position;
+    for (let i = 0; i < posAttr.count; i++) {
+      const gx = posAttr.getX(i);
+      const gy = posAttr.getY(i); // será -Z após rotacionar
+      const distCenter = Math.hypot(gx, gy);
+      if (distCenter > 15) {
+        const wave = Math.sin(gx * 0.18) * Math.cos(gy * 0.18) * 0.8 + (distCenter - 15) * 0.08;
+        posAttr.setZ(i, Math.min(3.5, wave));
+      }
+    }
+    groundGeo.computeVertexNormals();
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: textures.ground,
+      roughness: 0.94,
+    });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = !isSoftwareGl;
+    ground.receiveShadow = castShadow;
     scene.add(ground);
 
-    // Dirt Path
-    const pathGeo = new THREE.PlaneGeometry(3.5, 30);
-    const pathMat = new THREE.MeshStandardMaterial({ color: 0xa87948, roughness: 0.95, flatShading: true });
+    // Estrada de terra gasta pelo tempo
+    const pathGeo = new THREE.PlaneGeometry(3.2, 28);
+    const pathMat = new THREE.MeshStandardMaterial({
+      map: textures.dirtPath,
+      roughness: 0.95,
+    });
     const dirtRoad = new THREE.Mesh(pathGeo, pathMat);
     dirtRoad.rotation.x = -Math.PI / 2;
-    dirtRoad.position.set(0, 0.02, 5);
-    dirtRoad.receiveShadow = !isSoftwareGl;
+    dirtRoad.position.set(0, 0.02, 5.5);
+    dirtRoad.receiveShadow = castShadow;
     scene.add(dirtRoad);
 
-    // Farmhouse Group
-    const houseGroup = new THREE.Group();
-    const wallGeo = new THREE.BoxGeometry(7, 3.2, 5);
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xf3ede2, roughness: 0.8, flatShading: true });
-    const walls = new THREE.Mesh(wallGeo, wallMat);
-    walls.position.y = 1.6;
-    walls.castShadow = !isSoftwareGl;
-    walls.receiveShadow = !isSoftwareGl;
-    houseGroup.add(walls);
+    // Estruturas antigas e rústicas da Fazenda Santos
+    scene.add(createRealisticFarmhouse(textures, castShadow));
+    scene.add(createDeterioratedBarn(textures, castShadow));
+    scene.add(createBrokenFenceSegments(textures, castShadow));
+    scene.add(createWaterWell(textures, castShadow));
+    scene.add(createAntoniosChest(textures, castShadow));
+    scene.add(createVillageSupplyStall(textures, castShadow));
 
-    const roofGeo = new THREE.ConeGeometry(5.2, 2.0, 4);
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0xc85a32, roughness: 0.7, flatShading: true });
-    const roof = new THREE.Mesh(roofGeo, roofMat);
-    roof.position.y = 4.2;
-    roof.rotation.y = Math.PI / 4;
-    roof.scale.set(1.1, 1, 1.4);
-    roof.castShadow = !isSoftwareGl;
-    houseGroup.add(roof);
+    // Grupo de árvores placeholder (removido automaticamente quando os modelos .gltf terminam de carregar)
+    const placeholderTreesGroup = new THREE.Group();
+    scene.add(placeholderTreesGroup);
 
-    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x6e4a2a, roughness: 0.85 });
-    for (let i = -2.5; i <= 2.5; i += 2.5) {
-      const pillarGeo = new THREE.CylinderGeometry(0.12, 0.12, 2.8, 6);
-      const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-      pillar.position.set(i, 1.4, 3.2);
-      pillar.castShadow = !isSoftwareGl;
-      houseGroup.add(pillar);
+    // Cedro Ancestral ao fundo com marca luminosa (identidade do Vale do Cedro)
+    const ancientTree = new THREE.Group();
+    const barkMat = new THREE.MeshStandardMaterial({ map: textures.bark, roughness: 0.92 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x163a22, roughness: 0.86, flatShading: true });
+    const ancTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.8, 5.6, 8), barkMat);
+    ancTrunk.position.y = 2.8;
+    ancTrunk.castShadow = castShadow;
+    ancientTree.add(ancTrunk);
+    for (let i = 0; i < 3; i++) {
+      const foliage = new THREE.Mesh(new THREE.ConeGeometry(3.8 - i * 0.75, 4.0, 7), leafMat);
+      foliage.position.y = 5.4 + i * 2.5;
+      foliage.castShadow = castShadow;
+      ancientTree.add(foliage);
     }
-    const porchFloorGeo = new THREE.BoxGeometry(6.5, 0.2, 1.6);
-    const porchFloor = new THREE.Mesh(porchFloorGeo, pillarMat);
-    porchFloor.position.set(0, 0.1, 3.2);
-    porchFloor.receiveShadow = !isSoftwareGl;
-    houseGroup.add(porchFloor);
-
-    houseGroup.position.set(-6, 0, -5);
-    scene.add(houseGroup);
-
-    // Trees
-    const cedarMat = new THREE.MeshStandardMaterial({ color: 0x1f442b, roughness: 0.85, flatShading: true });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3320, roughness: 0.9, flatShading: true });
-
-    const createCedarTree = (x: number, z: number, scale = 1) => {
-      const tree = new THREE.Group();
-      const trunkGeo = new THREE.CylinderGeometry(0.3 * scale, 0.45 * scale, 3 * scale, 6);
-      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-      trunk.position.y = 1.5 * scale;
-      trunk.castShadow = !isSoftwareGl;
-      tree.add(trunk);
-
-      for (let i = 0; i < 3; i++) {
-        const foliageGeo = new THREE.ConeGeometry((2.2 - i * 0.4) * scale, 2.5 * scale, 6);
-        const foliage = new THREE.Mesh(foliageGeo, cedarMat);
-        foliage.position.y = (3 + i * 1.5) * scale;
-        foliage.castShadow = !isSoftwareGl;
-        tree.add(foliage);
-      }
-      tree.position.set(x, 0, z);
-      return tree;
-    };
-
-    scene.add(createCedarTree(-14, -8, 1.3));
-    scene.add(createCedarTree(-16, 2, 1.1));
-    scene.add(createCedarTree(12, -7, 1.4));
-    scene.add(createCedarTree(15, 3, 1.2));
-    scene.add(createCedarTree(14, 12, 1.0));
-
-    // Ancient Cedar Tree with Bioluminescent Root & Carved Eye
-    const ancientTree = createCedarTree(8, -12, 1.8);
-    const eyeRingGeo = new THREE.TorusGeometry(0.5, 0.08, 6, 12);
-    const eyeRingMat = new THREE.MeshBasicMaterial({ color: 0x38ef7d });
-    const eyeRing = new THREE.Mesh(eyeRingGeo, eyeRingMat);
-    eyeRing.position.set(0, 2.8, 0.9);
+    const eyeRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.52, 0.08, 6, 12),
+      new THREE.MeshBasicMaterial({ color: 0x38ef7d })
+    );
+    eyeRing.position.set(0, 3.1, 0.95);
     eyeRing.rotation.x = 0.2;
     ancientTree.add(eyeRing);
+    ancientTree.position.set(8, 0, -13);
+    placeholderTreesGroup.add(ancientTree);
 
-    const rootGeo = new THREE.TorusGeometry(2.5, 0.35, 6, 16, Math.PI);
-    const rootMat = new THREE.MeshStandardMaterial({ color: 0x3d2817, roughness: 0.9, flatShading: true });
-    const ancientRoot = new THREE.Mesh(rootGeo, rootMat);
-    ancientRoot.rotation.x = Math.PI / 2;
-    ancientRoot.rotation.z = 0.4;
-    ancientRoot.position.set(8, 0.2, -10);
-    scene.add(ancientRoot);
-    scene.add(ancientTree);
-
-    // Garden Plots Meshes
-    gameStateRef.current.plots.forEach((p) => {
-      const plotGroup = new THREE.Group();
-      const soilGeo = new THREE.BoxGeometry(1.6, 0.15, 1.6);
-      const soilMat = new THREE.MeshStandardMaterial({
-        color: p.status === 'watered' ? 0x2e1a0b : 0x5a3b20,
-        roughness: 0.95,
-      });
-      const soil = new THREE.Mesh(soilGeo, soilMat);
-      soil.position.y = 0.08;
-      plotGroup.add(soil);
-
-      if (p.status === 'planted' || p.status === 'grown') {
-        const stalkHeight = p.status === 'grown' ? 1.8 : 0.7;
-        const stalkGeo = new THREE.CylinderGeometry(0.05, 0.08, stalkHeight, 5);
-        const stalkMat = new THREE.MeshStandardMaterial({ color: 0x5fa829, roughness: 0.8 });
-        const stalk = new THREE.Mesh(stalkGeo, stalkMat);
-        stalk.position.y = stalkHeight / 2 + 0.1;
-        plotGroup.add(stalk);
-
-        if (p.status === 'grown') {
-          const cobGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.45, 6);
-          const cobMat = new THREE.MeshStandardMaterial({ color: 0xf5b700, roughness: 0.5 });
-          const cob = new THREE.Mesh(cobGeo, cobMat);
-          cob.position.set(0.15, 1.2, 0.1);
-          cob.rotation.z = -0.3;
-          plotGroup.add(cob);
-        }
+    // Árvores distantes de borda para sensação de vale florestal
+    for (const [tx, tz, sc] of [
+      [-15, -10, 1.3],
+      [-16, 2, 1.15],
+      [14, -9, 1.35],
+      [16, 4, 1.2],
+      [15, 13, 1.05],
+      [-13, 13, 1.2],
+    ] as const) {
+      const bgTree = new THREE.Group();
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.28 * sc, 0.42 * sc, 3.0 * sc, 6), barkMat);
+      tr.position.y = 1.5 * sc;
+      tr.castShadow = castShadow;
+      bgTree.add(tr);
+      for (let i = 0; i < 3; i++) {
+        const fl = new THREE.Mesh(new THREE.ConeGeometry((2.0 - i * 0.38) * sc, 2.3 * sc, 6), leafMat);
+        fl.position.y = (3.0 + i * 1.45) * sc;
+        fl.castShadow = castShadow;
+        bgTree.add(fl);
       }
+      bgTree.position.set(tx, 0, tz);
+      placeholderTreesGroup.add(bgTree);
+    }
 
-      plotGroup.position.set(p.x, 0, p.z);
-      scene.add(plotGroup);
+    // Natureza ambiente 3D (.gltf): preenchida assim que o pacote terminar de carregar
+    const ambientNatureGroup = new THREE.Group();
+    scene.add(ambientNatureGroup);
+
+    // Grupos Dinâmicos: Obstáculos da Fazenda Abandonada e Canteiros Criados pelo Jogador
+    const obstaclesGroup = new THREE.Group();
+    scene.add(obstaclesGroup);
+    const obstacleMeshesMap = new Map<string, THREE.Group>();
+    let lastObstaclesVersion = -1;
+
+    let envGltfPack: EnvGltfPack | null = null;
+    let isSceneDisposed = false;
+
+    loadEnvironmentGltfPack(maxAnisotropy).then((pack) => {
+      if (isSceneDisposed) {
+        pack.dispose();
+        return;
+      }
+      envGltfPack = pack;
+      if (pack.templates.size > 0) {
+        scene.remove(placeholderTreesGroup);
+        ambientNatureGroup.clear();
+        ambientNatureGroup.add(buildAmbientFarmNature(pack, castShadow));
+        // Atualiza os obstáculos já presentes na cena com os modelos .gltf reais
+        obstacleMeshesMap.clear();
+        obstaclesGroup.clear();
+        gameStateRef.current.obstaclesVersion += 1;
+      }
     });
 
-    // Chicken "Pipoca"
-    const chickenGroup = new THREE.Group();
-    const chBodyGeo = new THREE.SphereGeometry(0.35, 7, 7);
-    const chWhiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
-    const chBody = new THREE.Mesh(chBodyGeo, chWhiteMat);
-    chBody.position.y = 0.4;
-    chickenGroup.add(chBody);
-    const combGeo = new THREE.BoxGeometry(0.08, 0.15, 0.2);
-    const combMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.6 });
-    const comb = new THREE.Mesh(combGeo, combMat);
-    comb.position.set(0, 0.75, 0.2);
-    chickenGroup.add(comb);
-    const beakGeo = new THREE.ConeGeometry(0.08, 0.18, 4);
-    const beakMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b });
-    const beak = new THREE.Mesh(beakGeo, beakMat);
-    beak.rotation.x = Math.PI / 2;
-    beak.position.set(0, 0.55, 0.45);
-    chickenGroup.add(beak);
+    const plotsGroup = new THREE.Group();
+    scene.add(plotsGroup);
+    let lastPlotsVersion = -1;
 
+    // Galinha "Pipoca"
+    const chickenGroup = new THREE.Group();
+    const chBody = new THREE.Mesh(
+      new THREE.SphereGeometry(0.34, 8, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 })
+    );
+    chBody.position.y = 0.38;
+    chBody.castShadow = castShadow;
+    chickenGroup.add(chBody);
+    const comb = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.14, 0.2),
+      new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.6 })
+    );
+    comb.position.set(0, 0.72, 0.18);
+    chickenGroup.add(comb);
+    const beak = new THREE.Mesh(
+      new THREE.ConeGeometry(0.07, 0.16, 4),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b })
+    );
+    beak.rotation.x = Math.PI / 2;
+    beak.position.set(0, 0.52, 0.42);
+    chickenGroup.add(beak);
     chickenGroup.position.set(-2, 0, -2);
     scene.add(chickenGroup);
 
-    // Baú Rústico da Fazenda (na varanda da casa)
-    const chestGroup = new THREE.Group();
-    const chestBaseGeo = new THREE.BoxGeometry(0.9, 0.45, 0.55);
-    const chestBaseMat = new THREE.MeshStandardMaterial({ color: 0x4a2e18, roughness: 0.85 });
-    const chestBase = new THREE.Mesh(chestBaseGeo, chestBaseMat);
-    chestBase.position.y = 0.225;
-    chestBase.castShadow = !isSoftwareGl;
-    chestGroup.add(chestBase);
-
-    // Tampa arqueada do baú
-    const lidGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.9, 10, 1, false, 0, Math.PI);
-    const lidMat = new THREE.MeshStandardMaterial({ color: 0x3d2513, roughness: 0.85 });
-    const chestLid = new THREE.Mesh(lidGeo, lidMat);
-    chestLid.rotation.z = Math.PI / 2;
-    chestLid.position.set(0, 0.45, 0);
-    chestLid.castShadow = !isSoftwareGl;
-    chestGroup.add(chestLid);
-
-    // Fecho e detalhes metálicos
-    const ironBandGeo = new THREE.BoxGeometry(0.92, 0.47, 0.08);
-    const ironBandMat = new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.4, metalness: 0.6 });
-    const ironBand = new THREE.Mesh(ironBandGeo, ironBandMat);
-    ironBand.position.y = 0.23;
-    chestGroup.add(ironBand);
-
-    const latchGeo = new THREE.BoxGeometry(0.12, 0.12, 0.08);
-    const latchMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.3, metalness: 0.8 });
-    const latch = new THREE.Mesh(latchGeo, latchMat);
-    latch.position.set(0, 0.35, 0.28);
-    chestGroup.add(latch);
-
-    chestGroup.position.set(-3.5, 0.1, -1.8);
-    scene.add(chestGroup);
-
-    // Placa do Galinheiro (próximo à Pipoca)
+    // Placa do Galinheiro e Placa do Celeiro
     const poleGeo = new THREE.CylinderGeometry(0.05, 0.06, 1.4, 6);
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x5a3d28, roughness: 0.9 });
-    const signBoardGeo = new THREE.BoxGeometry(0.75, 0.4, 0.05);
+    const signWoodMat = new THREE.MeshStandardMaterial({ map: textures.woodWeathered, roughness: 0.9 });
+    const signBoardGeo = new THREE.BoxGeometry(0.8, 0.42, 0.06);
     const signBoardMat = new THREE.MeshStandardMaterial({ color: 0x9b6b43, roughness: 0.85 });
 
     const coopSignGroup = new THREE.Group();
-    const coopPole = new THREE.Mesh(poleGeo, woodMat);
+    const coopPole = new THREE.Mesh(poleGeo, signWoodMat);
     coopPole.position.y = 0.7;
     coopSignGroup.add(coopPole);
     const coopBoard = new THREE.Mesh(signBoardGeo, signBoardMat);
@@ -1976,29 +2022,8 @@ export const PlayablePrototypeSection: React.FC = () => {
     coopSignGroup.position.set(-2.8, 0, -2.5);
     scene.add(coopSignGroup);
 
-    // Celeiro da Fazenda e Placa do Celeiro
-    const barnGroup = new THREE.Group();
-    const barnWalls = new THREE.Mesh(
-      new THREE.BoxGeometry(5.5, 3.4, 4.5),
-      new THREE.MeshStandardMaterial({ color: 0x8b3a2b, roughness: 0.8 })
-    );
-    barnWalls.position.y = 1.7;
-    barnWalls.castShadow = !isSoftwareGl;
-    barnGroup.add(barnWalls);
-    const barnRoof = new THREE.Mesh(
-      new THREE.ConeGeometry(4.2, 1.8, 4),
-      new THREE.MeshStandardMaterial({ color: 0x4a2a1b, roughness: 0.85 })
-    );
-    barnRoof.rotation.y = Math.PI / 4;
-    barnRoof.position.y = 4.2;
-    barnRoof.scale.set(1.1, 1, 1.3);
-    barnGroup.add(barnRoof);
-    barnGroup.position.set(7.5, 0, -5.5);
-    scene.add(barnGroup);
-
-    // Placa do Celeiro
     const barnSignGroup = new THREE.Group();
-    const barnPole = new THREE.Mesh(poleGeo, woodMat);
+    const barnPole = new THREE.Mesh(poleGeo, signWoodMat);
     barnPole.position.y = 0.7;
     barnSignGroup.add(barnPole);
     const barnBoard = new THREE.Mesh(signBoardGeo, signBoardMat);
@@ -2007,158 +2032,91 @@ export const PlayablePrototypeSection: React.FC = () => {
     barnSignGroup.position.set(5.5, 0, -3.5);
     scene.add(barnSignGroup);
 
-    // Player Character Group
+    // Personagem Luca Santos (cores e chapéu atualizam dinamicamente no loop sem recriar WebGL)
     const playerGroup = new THREE.Group();
 
-    // Torso (Reacts to Chest Armor)
-    const torsoGeo = new THREE.BoxGeometry(0.6, 0.8, 0.4);
-    const torsoMat = new THREE.MeshStandardMaterial({
-      color: chestArmor === 'armor-peitoral' ? 0x654321 : 0x224870,
-      roughness: 0.8,
-    });
-    const torso = new THREE.Mesh(torsoGeo, torsoMat);
+    const torsoMat = new THREE.MeshStandardMaterial({ color: 0x224870, roughness: 0.8 });
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.8, 0.4), torsoMat);
     torso.position.y = 0.8;
-    torso.castShadow = !isSoftwareGl;
+    torso.castShadow = castShadow;
     playerGroup.add(torso);
 
-    // Legs (Calça)
-    const legsGeo = new THREE.BoxGeometry(0.52, 0.45, 0.35);
-    const legsMat = new THREE.MeshStandardMaterial({
-      color: legsArmor === 'armor-calca-jeans' ? 0x243b53 : 0x47321e,
-      roughness: 0.9,
-    });
-    const legsMesh = new THREE.Mesh(legsGeo, legsMat);
+    const legsMat = new THREE.MeshStandardMaterial({ color: 0x243b53, roughness: 0.9 });
+    const legsMesh = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.45, 0.35), legsMat);
     legsMesh.position.y = 0.28;
-    legsMesh.castShadow = !isSoftwareGl;
+    legsMesh.castShadow = castShadow;
     playerGroup.add(legsMesh);
 
-    // Boots (Sapato / Botina)
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x2b1d12, roughness: 0.8 });
     const bootGeo = new THREE.BoxGeometry(0.2, 0.14, 0.3);
-    const bootMat = new THREE.MeshStandardMaterial({
-      color: bootsArmor === 'armor-botina' ? 0x2b1d12 : 0x1f2937,
-      roughness: 0.8,
-    });
     const leftBoot = new THREE.Mesh(bootGeo, bootMat);
     leftBoot.position.set(-0.14, 0.07, -0.04);
-    leftBoot.castShadow = !isSoftwareGl;
+    leftBoot.castShadow = castShadow;
     playerGroup.add(leftBoot);
-
     const rightBoot = new THREE.Mesh(bootGeo, bootMat);
     rightBoot.position.set(0.14, 0.07, -0.04);
-    rightBoot.castShadow = !isSoftwareGl;
+    rightBoot.castShadow = castShadow;
     playerGroup.add(rightBoot);
 
-    // Head
-    const headGeo = new THREE.SphereGeometry(0.28, 8, 8);
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xdeb887, roughness: 0.7 });
-    const head = new THREE.Mesh(headGeo, skinMat);
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0xdeb887, roughness: 0.7 })
+    );
     head.position.y = 1.4;
-    head.castShadow = !isSoftwareGl;
+    head.castShadow = castShadow;
     playerGroup.add(head);
 
-    // Head Armor / Hat Group (Reacts to Head Armor)
-    const hatGroup = new THREE.Group();
-    if (headArmor === 'armor-chapeu') {
-      const hatBrimGeo = new THREE.CylinderGeometry(0.65, 0.65, 0.05, 12);
-      const hatMat = new THREE.MeshStandardMaterial({ color: 0xd9a84e, roughness: 0.9, flatShading: true });
-      const hatBrim = new THREE.Mesh(hatBrimGeo, hatMat);
-      hatBrim.position.y = 1.62;
-      hatGroup.add(hatBrim);
+    const strawHatGroup = new THREE.Group();
+    const hatMat = new THREE.MeshStandardMaterial({ color: 0xd9a84e, roughness: 0.9, flatShading: true });
+    const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.05, 14), hatMat);
+    hatBrim.position.y = 1.62;
+    strawHatGroup.add(hatBrim);
+    const hatTop = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.35, 0.3, 10), hatMat);
+    hatTop.position.y = 1.78;
+    strawHatGroup.add(hatTop);
+    playerGroup.add(strawHatGroup);
 
-      const hatTopGeo = new THREE.CylinderGeometry(0.3, 0.35, 0.3, 8);
-      const hatTop = new THREE.Mesh(hatTopGeo, hatMat);
-      hatTop.position.y = 1.78;
-      hatGroup.add(hatTop);
-    } else {
-      // Elmo de Cedro
-      const helmetGeo = new THREE.CylinderGeometry(0.32, 0.35, 0.45, 8);
-      const helmetMat = new THREE.MeshStandardMaterial({ color: 0x3d2817, roughness: 0.6 });
-      const helmet = new THREE.Mesh(helmetGeo, helmetMat);
-      helmet.position.y = 1.68;
-      hatGroup.add(helmet);
-    }
-    playerGroup.add(hatGroup);
+    const cedarHelmetMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.35, 0.42, 8),
+      new THREE.MeshStandardMaterial({ color: 0x3d2817, roughness: 0.6 })
+    );
+    cedarHelmetMesh.position.y = 1.68;
+    cedarHelmetMesh.visible = false;
+    playerGroup.add(cedarHelmetMesh);
 
-    // 3D BACKPACK MOUNTED ON CHARACTER'S BACK (+Z is the back, facing the camera / player)
+    // Mochila 3D nas costas
     const backpackGroup = new THREE.Group();
-    const backpackBodyGeo = new THREE.BoxGeometry(0.44, 0.52, 0.22);
-    const backpackBodyMat = new THREE.MeshStandardMaterial({ color: 0x784a24, roughness: 0.85 }); // Couro / Lona caipira
-    const backpackBody = new THREE.Mesh(backpackBodyGeo, backpackBodyMat);
+    const backpackBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.44, 0.52, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0x784a24, roughness: 0.85 })
+    );
     backpackBody.position.set(0, 0.82, 0.24);
-    backpackBody.castShadow = !isSoftwareGl;
+    backpackBody.castShadow = castShadow;
     backpackGroup.add(backpackBody);
-
-    const pocketGeo = new THREE.BoxGeometry(0.32, 0.22, 0.1);
-    const pocketMat = new THREE.MeshStandardMaterial({ color: 0x543217, roughness: 0.9 });
-    const pocket = new THREE.Mesh(pocketGeo, pocketMat);
+    const pocket = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.22, 0.1),
+      new THREE.MeshStandardMaterial({ color: 0x543217, roughness: 0.9 })
+    );
     pocket.position.set(0, 0.74, 0.36);
     backpackGroup.add(pocket);
-
-    const strapMat = new THREE.MeshStandardMaterial({ color: 0x331f0e });
-    for (const sx of [-0.15, 0.15]) {
-      const strapGeo = new THREE.BoxGeometry(0.06, 0.54, 0.04);
-      const strap = new THREE.Mesh(strapGeo, strapMat);
-      strap.position.set(sx, 0.84, 0.18);
-      backpackGroup.add(strap);
-    }
     playerGroup.add(backpackGroup);
 
-    // RIGHT HAND ATTACHMENT (Mão Direita: Ferramenta, Espada, Regador ou Semente — Voltada para a frente: -Z)
+    // MÃO DIREITA (-Z é frente): todas as ferramentas do Módulo 02
     const rightHandGroup = new THREE.Group();
-    rightHandGroup.position.set(0.48, 0.7, -0.2);
-
-    // Meshes for right hand items
-    const swordMeshGroup = new THREE.Group();
-    const bladeGeo = new THREE.BoxGeometry(0.08, 0.9, 0.04);
-    const bladeMat = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.8, roughness: 0.2 });
-    const blade = new THREE.Mesh(bladeGeo, bladeMat);
-    blade.position.y = 0.45;
-    swordMeshGroup.add(blade);
-    const hiltGeo = new THREE.BoxGeometry(0.25, 0.05, 0.08);
-    const hilt = new THREE.Mesh(hiltGeo, new THREE.MeshStandardMaterial({ color: 0x6e4a2a }));
-    swordMeshGroup.add(hilt);
-    swordMeshGroup.rotation.x = -Math.PI / 4;
-    rightHandGroup.add(swordMeshGroup);
-
-    const hoeMeshGroup = new THREE.Group();
-    const hoeHandleGeo = new THREE.CylinderGeometry(0.04, 0.04, 1.2, 5);
-    const hoeHandle = new THREE.Mesh(hoeHandleGeo, new THREE.MeshStandardMaterial({ color: 0x8b5a2b }));
-    hoeHandle.position.y = 0.4;
-    hoeMeshGroup.add(hoeHandle);
-    const hoeBladeGeo = new THREE.BoxGeometry(0.25, 0.15, 0.04);
-    const hoeBlade = new THREE.Mesh(hoeBladeGeo, new THREE.MeshStandardMaterial({ color: 0x555555, metalness: 0.7 }));
-    hoeBlade.position.set(0, 0.95, -0.08);
-    hoeBlade.rotation.x = -Math.PI / 3;
-    hoeMeshGroup.add(hoeBlade);
-    hoeMeshGroup.rotation.x = -Math.PI / 6;
-    rightHandGroup.add(hoeMeshGroup);
-
-    const wateringCanMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.35, 0.35, 0.4),
-      new THREE.MeshStandardMaterial({ color: 0xb87333, metalness: 0.5 })
-    );
-    wateringCanMesh.position.set(0, 0.1, -0.1);
-    rightHandGroup.add(wateringCanMesh);
-
-    const seedBagMeshRight = new THREE.Mesh(
-      new THREE.SphereGeometry(0.18, 6, 6),
-      new THREE.MeshStandardMaterial({ color: 0xd4a373 })
-    );
-    seedBagMeshRight.position.set(0, 0.1, -0.1);
-    rightHandGroup.add(seedBagMeshRight);
-
+    rightHandGroup.position.set(0.48, 0.72, -0.2);
+    const toolMeshes = createRightHandToolMeshes(rightHandGroup);
     playerGroup.add(rightHandGroup);
 
-    // LEFT HAND ATTACHMENT (Mão Esquerda: Lanterna, Escudo, Tocha, Semente ou Pão — Voltada para a frente: -Z)
+    // MÃO ESQUERDA
     const leftHandGroup = new THREE.Group();
     leftHandGroup.position.set(-0.48, 0.75, -0.2);
-
-    const lanternBoxGeo = new THREE.CylinderGeometry(0.1, 0.12, 0.28, 6);
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xcc9933, metalness: 0.7, roughness: 0.3 });
-    const lanternCase = new THREE.Mesh(lanternBoxGeo, brassMat);
+    const lanternCase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.1, 0.12, 0.28, 6),
+      new THREE.MeshStandardMaterial({ color: 0xcc9933, metalness: 0.7, roughness: 0.3 })
+    );
     leftHandGroup.add(lanternCase);
 
-    const lanternLight = new THREE.PointLight(0xffaa44, 2.8, 15, 1.2);
+    const lanternLight = new THREE.PointLight(0xffaa44, 3.0, 16, 1.2);
     lanternLight.position.set(0, 0, -0.2);
     leftHandGroup.add(lanternLight);
 
@@ -2185,18 +2143,32 @@ export const PlayablePrototypeSection: React.FC = () => {
     leftHandGroup.add(breadMesh);
 
     const seedBagMeshLeft = new THREE.Mesh(
-      new THREE.SphereGeometry(0.18, 6, 6),
-      new THREE.MeshStandardMaterial({ color: 0xd4a373 })
+      new THREE.SphereGeometry(0.17, 7, 7),
+      new THREE.MeshStandardMaterial({ color: 0xd4a373, roughness: 0.9 })
     );
     seedBagMeshLeft.position.set(0, 0, -0.1);
     leftHandGroup.add(seedBagMeshLeft);
 
+    const fertilizerBagMeshLeft = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 7, 7),
+      new THREE.MeshStandardMaterial({ color: 0x4b7733, roughness: 0.92 })
+    );
+    fertilizerBagMeshLeft.position.set(0, 0, -0.1);
+    leftHandGroup.add(fertilizerBagMeshLeft);
+
     playerGroup.add(leftHandGroup);
 
-    // Attack Slash Arc Mesh (Dispara para a frente: -Z)
-    const slashGeo = new THREE.RingGeometry(0.6, 1.4, 8, 1, 0, Math.PI * 0.75);
-    const slashMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9, side: THREE.DoubleSide, transparent: true, opacity: 0 });
-    const slashArc = new THREE.Mesh(slashGeo, slashMat);
+    // Arco visual de golpe / ação frontal
+    const slashMat = new THREE.MeshBasicMaterial({
+      color: 0x67e8f9,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0,
+    });
+    const slashArc = new THREE.Mesh(
+      new THREE.RingGeometry(0.6, 1.35, 8, 1, 0, Math.PI * 0.75),
+      slashMat
+    );
     slashArc.rotation.x = -Math.PI / 2;
     slashArc.position.set(0, 0.8, -0.8);
     playerGroup.add(slashArc);
@@ -2204,9 +2176,27 @@ export const PlayablePrototypeSection: React.FC = () => {
     playerGroup.position.copy(gameStateRef.current.playerPos);
     scene.add(playerGroup);
 
-    // Mouse Movement: Rotates Camera & Character Body
-    const canvas = renderer.domElement;
+    const triggerHandSwing = () => {
+      rightHandGroup.rotation.x = -0.95;
+      slashMat.opacity = 0.65;
+      window.setTimeout(() => {
+        rightHandGroup.rotation.x = 0;
+        slashMat.opacity = 0;
+      }, 190);
+    };
 
+    const syncObstacleCount = () => {
+      const obsList = gameStateRef.current.obstacles;
+      const totalInitial = INITIAL_FARM_OBSTACLES.length;
+      const clearedInitial = INITIAL_FARM_OBSTACLES.filter((initObs) => {
+        const current = obsList.find((o) => o.id === initObs.id);
+        return !current || current.removed;
+      }).length;
+      actionRefs.current.setObstaclesCount({ cleared: clearedInitial, total: totalInitial });
+    };
+
+    // Controles de Mouse + Pointer Lock
+    const canvas = renderer.domElement;
     let isMouseOverCanvas = false;
     let prevMouseX = 0;
     let prevMouseY = 0;
@@ -2231,23 +2221,19 @@ export const PlayablePrototypeSection: React.FC = () => {
         gameStateRef.current.isMochilaOpen ||
         gameStateRef.current.isSettingsOpen ||
         gameStateRef.current.isChestOpen ||
+        gameStateRef.current.isShopOpen ||
         gameStateRef.current.isSignOpen
       ) {
         return;
       }
 
-      // Trava o mouse no centro da tela ao clicar no canvas (Pointer Lock)
       if (document.pointerLockElement !== canvas) {
         canvas.requestPointerLock();
       }
 
-      // INVERTIDO CONFORME SOLICITADO:
-      // LMB (Botão Esquerdo): MÃO DIREITA (Ataque com espada, ou arar com enxada, ou regar, ou semear)
       if (e.button === 0) {
         handleRightHandAction();
       }
-
-      // RMB (Botão Direito): MÃO ESQUERDA (Lanterna/Lampião, Escudo, Semear ou Comer Pão)
       if (e.button === 2) {
         handleLeftHandAction();
       }
@@ -2260,19 +2246,17 @@ export const PlayablePrototypeSection: React.FC = () => {
       gameStateRef.current.isMouseDown = false;
     };
 
-    // MOVIMENTAÇÃO LIVRE DO MOUSE SEM PRECISAR CLICAR:
-    // Sempre que o mouse se movimentar sobre a tela/canvas, gira a visão e orienta o personagem
     const handleMouseMove = (e: MouseEvent) => {
       if (
         gameStateRef.current.isMochilaOpen ||
         gameStateRef.current.isSettingsOpen ||
         gameStateRef.current.isChestOpen ||
+        gameStateRef.current.isShopOpen ||
         gameStateRef.current.isSignOpen
       ) {
         return;
       }
 
-      // Se o mouse estiver sobre o canvas ou se estiver em Pointer Lock:
       if (!isMouseOverCanvas && document.pointerLockElement !== canvas) {
         return;
       }
@@ -2296,7 +2280,6 @@ export const PlayablePrototypeSection: React.FC = () => {
         prevMouseY = e.clientY;
       }
 
-      // Amortecimento contra saltos bruscos se o cursor reentrar rápido
       if (Math.abs(deltaX) > 70) deltaX = Math.sign(deltaX) * 6;
       if (Math.abs(deltaY) > 70) deltaY = Math.sign(deltaY) * 6;
 
@@ -2315,8 +2298,7 @@ export const PlayablePrototypeSection: React.FC = () => {
     };
 
     const handlePointerLockChange = () => {
-      const locked = document.pointerLockElement === canvas;
-      setIsPointerLocked(locked);
+      setIsPointerLocked(document.pointerLockElement === canvas);
     };
 
     canvas.addEventListener('mouseenter', handleCanvasMouseEnter);
@@ -2327,119 +2309,456 @@ export const PlayablePrototypeSection: React.FC = () => {
     canvas.addEventListener('contextmenu', handleContextMenu);
     document.addEventListener('pointerlockchange', handlePointerLockChange);
 
-    // LMB: Ação da Mão Direita (Ataque ou Uso de Ferramenta)
+    // Encontra obstáculo mais próximo do jogador
+    const findNearestObstacle = (maxDist = 2.6): FarmObstacle | null => {
+      const pPos = gameStateRef.current.playerPos;
+      let best: FarmObstacle | null = null;
+      let bestDist = maxDist;
+      for (const obs of gameStateRef.current.obstacles) {
+        if (obs.removed) continue;
+        const dist = Math.hypot(pPos.x - obs.x, pPos.z - obs.z);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = obs;
+        }
+      }
+      return best;
+    };
+
+    const findNearestPlot = (maxDist = 2.1): PlotState | null => {
+      const pPos = gameStateRef.current.playerPos;
+      let best: PlotState | null = null;
+      let bestDist = maxDist;
+      for (const plot of gameStateRef.current.plots) {
+        const dist = Math.hypot(pPos.x - plot.x, pPos.z - plot.z);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = plot;
+        }
+      }
+      return best;
+    };
+
+    const plantSeedAction = (hand: 'right' | 'left', seedItem: GameItem) => {
+      const plot = findNearestPlot(2.1);
+      if (!plot) {
+        setInteractionMsg(
+          '⚠️ Nenhum canteiro preparado aqui! Limpe o terreno e use a Enxada Básica para preparar o solo.'
+        );
+        return;
+      }
+      if (plot.status === 'planted') {
+        setInteractionMsg(`🌱 Este canteiro já está plantado com ${plot.cropType || 'cultivo'}.`);
+        return;
+      }
+      if (plot.status === 'grown') {
+        setInteractionMsg(`🌾 ${plot.cropType || 'Colheita'} está pronta! Pressione [E] para colher.`);
+        return;
+      }
+
+      const wasWatered = plot.status === 'watered';
+      plot.status = 'planted';
+      plot.cropType = seedItem.cropId || 'Milho Crioulo';
+      plot.growthProgress = wasWatered ? 12 : 0;
+      gameStateRef.current.plotsVersion += 1;
+
+      actionRefs.current.consumeOneFromHand(hand);
+      setStamina((st) => Math.max(0, st - 1));
+      actionRefs.current.playSfx('harvest');
+      setInteractionMsg(
+        wasWatered
+          ? `🌱 ${seedItem.name} plantadas em solo irrigado! O cultivo já começou a crescer.`
+          : `🌱 ${seedItem.name} plantadas em solo seco. Regue com o Regador Básico para iniciar o crescimento!`
+      );
+    };
+
+    const applyFertilizerAction = (hand: 'right' | 'left', fertItem: GameItem) => {
+      const plot = findNearestPlot(2.1);
+      if (!plot) {
+        setInteractionMsg('⚠️ Aproxime-se de um canteiro preparado para aplicar o fertilizante.');
+        return;
+      }
+      if (plot.fertilized) {
+        setInteractionMsg('🌿 Este canteiro já recebeu fertilizante orgânico.');
+        return;
+      }
+      plot.fertilized = true;
+      gameStateRef.current.plotsVersion += 1;
+      actionRefs.current.consumeOneFromHand(hand);
+      actionRefs.current.playSfx('harvest');
+      setInteractionMsg(
+        `🌿 ${fertItem.name} aplicado! O cultivo crescerá mais rápido e renderá o dobro na colheita.`
+      );
+    };
+
+    // LMB: Ação da Mão Direita (Ferramentas do Módulo 02, Espada, Sementes e Fertilizante)
     const handleRightHandAction = () => {
-      const activeRight = gameStateRef.current.rightHandItem;
-
-      if (activeRight === 'item-espada') {
-        // Ataque com Espada (golpe frontal projetado para a frente)
-        slashMat.opacity = 0.85;
-        swordMeshGroup.rotation.x = -Math.PI / 1.5;
-        setInteractionMsg('⚔️ Golpe de Espada executado com o Botão Esquerdo (LMB)!');
-        setTimeout(() => {
-          slashMat.opacity = 0;
-          swordMeshGroup.rotation.x = -Math.PI / 4;
-        }, 220);
+      const activeItem = equippedRightRef.current;
+      if (!activeItem) {
+        actionRefs.current.playSfx('click');
+        setInteractionMsg(
+          '✋ Mão direita vazia. Pegue as ferramentas básicas no Baú de Antônio [E] na varanda ou equipe pela barra (1–8).'
+        );
         return;
       }
 
-      if (activeRight === 'item-enxada') {
-        // Arar terra: verifica se está perto de uma leira
-        const pPos = gameStateRef.current.playerPos;
-        let plotFound = false;
-        gameStateRef.current.plots.forEach((p) => {
-          const plotVec = new THREE.Vector3(p.x, 0, p.z);
-          if (pPos.distanceTo(plotVec) < 1.8) {
-            plotFound = true;
-            if (p.status === 'dry') {
-              p.status = 'watered'; // arada e preparada
-              setStamina((st) => Math.max(0, st - 2));
-              setInteractionMsg('⛏️ Leira de terra arada com a Enxada de Ferro na Mão Direita (-2 Estamina)!');
-            } else {
-              setInteractionMsg('A leira já está preparada para semeadura.');
-            }
-          }
-        });
-        if (!plotFound) {
-          setInteractionMsg('⛏️ Você golpeou a terra com a enxada. Aproxime-se de uma leira para arar.');
+      const role = activeItem.toolRole;
+      const toolTier = activeItem.materialTier ?? 1;
+
+      if (role === 'espada') {
+        triggerHandSwing();
+        actionRefs.current.playSfx('slash');
+        setInteractionMsg('⚔️ Golpe de Espada Rústica executado (LMB)!');
+        return;
+      }
+
+      // 1. FOICE: Cortar mato alto e vegetação rasteira
+      if (role === 'foice') {
+        triggerHandSwing();
+        const obs = findNearestObstacle(2.6);
+        if (!obs) {
+          actionRefs.current.playSfx('slash');
+          setInteractionMsg('🪝 Você balançou a Foice Básica. Aproxime-se de mato alto ou ervas daninhas.');
+          return;
+        }
+        if (obs.requiredTool !== 'foice') {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg(
+            `⚠️ A Foice não remove "${obs.label}". Use ${obs.requiredTool.toUpperCase()} para este obstáculo.`
+          );
+          return;
+        }
+
+        obs.removed = true;
+        actionRefs.current.playSfx('slash');
+        setStamina((st) => Math.max(0, st - 1.5));
+
+        actionRefs.current.addItemToInventoryOrDrop(
+          {
+            name: obs.yieldName,
+            icon: obs.yieldIcon,
+            weightKg: obs.yieldWeight,
+            allowedHand: 'both',
+            category: obs.yieldCategory,
+            sellValueOuros: obs.yieldSellOuros,
+            description: 'Vegetação cortada na limpeza do terreno.',
+          },
+          obs.yieldCount
+        );
+
+        if (obs.leavesResidue) {
+          const residue: FarmObstacle = {
+            id: `obs-res-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            kind: 'cut_residue',
+            label: 'Vegetação Cortada',
+            x: obs.x + 0.14,
+            z: obs.z + 0.12,
+            scale: 1.0,
+            rotationY: obs.rotationY + 0.5,
+            hp: 1,
+            maxHp: 1,
+            requiredTool: 'ancinho',
+            requiredTier: 1,
+            yieldName: 'Composto Vegetal',
+            yieldIcon: '🍂',
+            yieldCategory: 'Recurso',
+            yieldCount: 1,
+            yieldWeight: 0.25,
+            yieldSellOuros: 8,
+            removed: false,
+          };
+          gameStateRef.current.obstacles.push(residue);
+        }
+
+        gameStateRef.current.obstaclesVersion += 1;
+        syncObstacleCount();
+        setInteractionMsg(
+          obs.leavesResidue
+            ? `🪝 ${obs.label} cortado! Use o Ancinho Básico para recolher os resíduos deixados no chão.`
+            : `🪝 ${obs.label} limpo! +${obs.yieldCount}x ${obs.yieldName} na mochila.`
+        );
+        return;
+      }
+
+      // 2. ANCINHO: Recolher vegetação cortada e galhos acumulados
+      if (role === 'ancinho') {
+        triggerHandSwing();
+        const obs = findNearestObstacle(2.6);
+        if (!obs) {
+          actionRefs.current.playSfx('hoe');
+          setInteractionMsg('🔱 Aproxime-se de vegetação cortada ou galhos secos para recolher com o Ancinho.');
+          return;
+        }
+        if (obs.requiredTool !== 'ancinho') {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg(
+            `⚠️ O Ancinho recolhe apenas resíduos e galhos soltos, não "${obs.label}".`
+          );
+          return;
+        }
+
+        obs.removed = true;
+        actionRefs.current.playSfx('harvest');
+        setStamina((st) => Math.max(0, st - 1.5));
+        actionRefs.current.addItemToInventoryOrDrop(
+          {
+            name: obs.yieldName,
+            icon: obs.yieldIcon,
+            weightKg: obs.yieldWeight,
+            allowedHand: 'both',
+            category: obs.yieldCategory,
+            sellValueOuros: obs.yieldSellOuros,
+            description: 'Matéria orgânica recolhida com ancinho.',
+          },
+          obs.yieldCount
+        );
+        gameStateRef.current.obstaclesVersion += 1;
+        syncObstacleCount();
+        setInteractionMsg(
+          `🔱 ${obs.label} recolhido! Terreno liberado (+${obs.yieldCount}x ${obs.yieldName}).`
+        );
+        return;
+      }
+
+      // 3. MACHADO: Cortar árvores pequenas e troncos caídos (bloqueia níveis superiores!)
+      if (role === 'machado') {
+        triggerHandSwing();
+        const obs = findNearestObstacle(2.7);
+        if (!obs) {
+          actionRefs.current.playSfx('hoe');
+          setInteractionMsg('🪓 Aproxime-se de uma árvore ou tronco caído para cortar com o Machado.');
+          return;
+        }
+        if (obs.requiredTool !== 'machado') {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg(
+            `⚠️ O Machado não serve para "${obs.label}". Ferramenta indicada: ${obs.requiredTool.toUpperCase()}.`
+          );
+          return;
+        }
+        if (obs.requiredTier > toolTier) {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg(
+            `🔒 "${obs.label}" é resistente demais para o ${activeItem.name}! É necessário um Machado de nível ${obs.requiredTier} ou superior.`
+          );
+          return;
+        }
+
+        obs.hp -= 1;
+        setStamina((st) => Math.max(0, st - 2.5));
+        if (obs.hp <= 0) {
+          obs.removed = true;
+          actionRefs.current.addItemToInventoryOrDrop(
+            {
+              name: obs.yieldName,
+              icon: obs.yieldIcon,
+              weightKg: obs.yieldWeight,
+              allowedHand: 'both',
+              category: obs.yieldCategory,
+              sellValueOuros: obs.yieldSellOuros,
+              description: 'Madeira bruta obtida na limpeza da propriedade.',
+            },
+            obs.yieldCount
+          );
+          gameStateRef.current.obstaclesVersion += 1;
+          syncObstacleCount();
+          actionRefs.current.playSfx('harvest');
+          setInteractionMsg(
+            `🪓 ${obs.label} derrubado! Você obteve +${obs.yieldCount}x ${obs.yieldName}.`
+          );
+        } else {
+          actionRefs.current.playSfx('hoe');
+          setInteractionMsg(`🪓 Golpe em ${obs.label} (Resistência restante: ${obs.hp}/${obs.maxHp}).`);
         }
         return;
       }
 
-      if (activeRight === 'item-regador') {
-        const pPos = gameStateRef.current.playerPos;
-        let plotFound = false;
-        gameStateRef.current.plots.forEach((p) => {
-          const plotVec = new THREE.Vector3(p.x, 0, p.z);
-          if (pPos.distanceTo(plotVec) < 1.8) {
-            plotFound = true;
-            p.status = 'watered';
-            setStamina((st) => Math.max(0, st - 1.5));
-            setInteractionMsg('💧 Leira regada com o Regador de Cobre na Mão Direita!');
-          }
-        });
-        if (!plotFound) {
-          setInteractionMsg('💧 Regador usado. Aproxime-se de uma leira para irrigar.');
+      // 4. PICARETA: Quebrar pedras (bloqueia rochas médias/grandes!)
+      if (role === 'picareta') {
+        triggerHandSwing();
+        const obs = findNearestObstacle(2.7);
+        if (!obs) {
+          actionRefs.current.playSfx('hoe');
+          setInteractionMsg('⛏️ Aproxime-se de uma pedra para quebrar com a Picareta.');
+          return;
+        }
+        if (obs.requiredTool !== 'picareta') {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg(
+            `⚠️ A Picareta não serve para "${obs.label}". Ferramenta indicada: ${obs.requiredTool.toUpperCase()}.`
+          );
+          return;
+        }
+        if (obs.requiredTier > toolTier) {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg(
+            `🔒 "${obs.label}" exige uma Picareta melhor (Nível ${obs.requiredTier})! Sua ${activeItem.name} não consegue quebrá-la.`
+          );
+          return;
+        }
+
+        obs.hp -= 1;
+        setStamina((st) => Math.max(0, st - 2.5));
+        if (obs.hp <= 0) {
+          obs.removed = true;
+          actionRefs.current.addItemToInventoryOrDrop(
+            {
+              name: obs.yieldName,
+              icon: obs.yieldIcon,
+              weightKg: obs.yieldWeight,
+              allowedHand: 'both',
+              category: obs.yieldCategory,
+              sellValueOuros: obs.yieldSellOuros,
+              description: 'Pedra bruta extraída da propriedade.',
+            },
+            obs.yieldCount
+          );
+          gameStateRef.current.obstaclesVersion += 1;
+          syncObstacleCount();
+          actionRefs.current.playSfx('harvest');
+          setInteractionMsg(
+            `⛏️ ${obs.label} quebrada! Você coletou +${obs.yieldCount}x ${obs.yieldName}.`
+          );
+        } else {
+          actionRefs.current.playSfx('hoe');
+          setInteractionMsg(`⛏️ Impacto em ${obs.label} (Resistência restante: ${obs.hp}/${obs.maxHp}).`);
         }
         return;
       }
 
-      if (activeRight === 'item-sementes') {
-        plantSeedAction();
+      // 5. ENXADA: Preparar canteiro apenas em solo natural já limpo
+      if (role === 'enxada') {
+        triggerHandSwing();
+        const pPos = gameStateRef.current.playerPos;
+        const yaw = gameStateRef.current.cameraYaw;
+        const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)).normalize();
+        const rawX = pPos.x + forward.x * 1.4;
+        const rawZ = pPos.z + forward.z * 1.4;
+        const gx = Math.round(rawX / 1.8) * 1.8;
+        const gz = Math.round(rawZ / 1.8) * 1.8;
+
+        // Bloqueia perto das construções
+        const nearStructure =
+          Math.hypot(gx - -6, gz - -5) < 4.5 ||
+          Math.hypot(gx - 7.5, gz - -5.5) < 4.2 ||
+          Math.hypot(gx - -5.8, gz - 5.5) < 1.8 ||
+          Math.hypot(gx - 4.5, gz - 7.8) < 2.2;
+        if (nearStructure) {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg('⚠️ Não é possível abrir canteiros muito perto das construções.');
+          return;
+        }
+
+        // Verifica se ainda existe obstáculo não limpo no local
+        const blockingObs = gameStateRef.current.obstacles.find(
+          (o) => !o.removed && Math.hypot(o.x - gx, o.z - gz) < 1.75
+        );
+        if (blockingObs) {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg(
+            `⚠️ Terreno obstruído por "${blockingObs.label}"! Limpe esta área antes de cavar com a Enxada.`
+          );
+          return;
+        }
+
+        // Verifica se já há canteiro ali
+        const existingPlot = gameStateRef.current.plots.find(
+          (p) => Math.hypot(p.x - gx, p.z - gz) < 1.25
+        );
+        if (existingPlot) {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg('⚒️ Já existe um canteiro preparado neste ponto. Regue ou plante suas sementes!');
+          return;
+        }
+
+        const newPlot: PlotState = {
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          x: gx,
+          z: gz,
+          status: 'dry',
+          cropType: '',
+          fertilized: false,
+          growthProgress: 0,
+        };
+        gameStateRef.current.plots.push(newPlot);
+        gameStateRef.current.plotsVersion += 1;
+        setStamina((st) => Math.max(0, st - 2));
+        actionRefs.current.playSfx('hoe');
+        setInteractionMsg(
+          '⚒️ Solo preparado com a Enxada Básica! Novo canteiro aberto — use o Regador e plante sementes.'
+        );
+        return;
+      }
+
+      // 6. REGADOR: Irrigar canteiros preparados ou plantados
+      if (role === 'regador') {
+        triggerHandSwing();
+        const plot = findNearestPlot(2.1);
+        if (!plot) {
+          actionRefs.current.playSfx('click');
+          setInteractionMsg('💧 Aproxime-se de um canteiro preparado com a enxada para irrigar.');
+          return;
+        }
+        if (plot.status === 'grown') {
+          setInteractionMsg(`🌾 ${plot.cropType || 'Cultivo'} já cresceu! Pressione [E] para colher.`);
+          return;
+        }
+        if (plot.status === 'dry') {
+          plot.status = 'watered';
+        } else if (plot.status === 'planted') {
+          plot.growthProgress = Math.max(12, plot.growthProgress);
+        }
+        gameStateRef.current.plotsVersion += 1;
+        setStamina((st) => Math.max(0, st - 1.5));
+        actionRefs.current.playSfx('click');
+        setInteractionMsg('💧 Canteiro irrigado com o Regador Básico! (-1.5 Estamina)');
+        return;
+      }
+
+      if (activeItem.category === 'Semente') {
+        plantSeedAction('right', activeItem);
+        return;
+      }
+
+      if (activeItem.category === 'Fertilizante') {
+        applyFertilizerAction('right', activeItem);
         return;
       }
     };
 
-    // RMB: Ação da Mão Esquerda (Lanterna, Escudo, Semente ou Comida)
+    // RMB: Ação da Mão Esquerda (Lanterna, Escudo, Semente, Fertilizante ou Comida)
     const handleLeftHandAction = () => {
-      const activeLeft = gameStateRef.current.leftHandItem;
+      const activeLeft = equippedLeftRef.current;
+      if (!activeLeft) return;
 
-      if (activeLeft === 'item-lanterna' || activeLeft === 'item-tocha') {
+      if (activeLeft.id === 'item-lanterna' || activeLeft.id === 'item-tocha') {
         setLanternOn((prev) => {
           const next = !prev;
-          setInteractionMsg(next ? '🏮 Lanterna a óleo/lampião ligada (RMB)!' : 'Lanterna apagada.');
+          setInteractionMsg(next ? '🏮 Lanterna acesa (RMB)!' : 'Lanterna apagada.');
           return next;
         });
         return;
       }
 
-      if (activeLeft === 'item-escudo') {
+      if (activeLeft.id === 'item-escudo') {
         setIsShieldRaised(true);
-        setInteractionMsg('🛡️ Escudo de Cedro erguido para bloquear ataques! (RMB)');
-        setTimeout(() => setIsShieldRaised(false), 500);
+        setInteractionMsg('🛡️ Escudo de Cedro erguido para bloqueio (RMB)!');
+        window.setTimeout(() => setIsShieldRaised(false), 500);
         return;
       }
 
-      if (activeLeft === 'item-comida') {
+      if (activeLeft.category === 'Consumível') {
         actionRefs.current.eatFood();
         return;
       }
 
-      if (activeLeft === 'item-sementes') {
-        plantSeedAction();
+      if (activeLeft.category === 'Semente') {
+        plantSeedAction('left', activeLeft);
         return;
       }
-    };
 
-    // Semeia se tiver sementes na mão
-    const plantSeedAction = () => {
-      const pPos = gameStateRef.current.playerPos;
-      let plotFound = false;
-      gameStateRef.current.plots.forEach((p) => {
-        const plotVec = new THREE.Vector3(p.x, 0, p.z);
-        if (pPos.distanceTo(plotVec) < 1.8) {
-          plotFound = true;
-          if (p.status === 'watered' || p.status === 'dry') {
-            p.status = 'planted';
-            setStamina((st) => Math.max(0, st - 1));
-            setInteractionMsg('🌽 Sementes de Milho semeadas com sucesso na leira!');
-          } else if (p.status === 'grown') {
-            setInteractionMsg('O milho já está pronto para ser colhido com a tecla E!');
-          }
-        }
-      });
-      if (!plotFound) {
-        setInteractionMsg('🌽 Sementes equipadas nas mãos. Aproxime-se de uma leira para semear.');
+      if (activeLeft.category === 'Fertilizante') {
+        applyFertilizerAction('left', activeLeft);
       }
     };
 
@@ -2447,43 +2766,45 @@ export const PlayablePrototypeSection: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
 
-      // Tecla ESC: Fecha Placas, Baú, Mochila ou Alterna Configurações
       if (e.key === 'Escape') {
         e.preventDefault();
         if (gameStateRef.current.isSignOpen) {
           setActiveSign(null);
-          playSfx('click');
+          actionRefs.current.playSfx('click');
+        } else if (gameStateRef.current.isShopOpen) {
+          setIsShopOpen(false);
+          actionRefs.current.playSfx('click');
         } else if (gameStateRef.current.isChestOpen) {
           setIsChestOpen(false);
-          playSfx('click');
+          actionRefs.current.playSfx('click');
         } else if (gameStateRef.current.isMochilaOpen) {
           setIsMochilaOpen(false);
-          playSfx('click');
+          actionRefs.current.playSfx('click');
         } else {
           setIsSettingsOpen((prev) => {
-            const next = !prev;
-            playSfx('click');
-            return next;
+            actionRefs.current.playSfx('click');
+            return !prev;
           });
         }
         return;
       }
 
-      // Se janelas de menu/baú/placas estiverem abertas:
       if (
         gameStateRef.current.isMochilaOpen ||
         gameStateRef.current.isSettingsOpen ||
         gameStateRef.current.isChestOpen ||
+        gameStateRef.current.isShopOpen ||
         gameStateRef.current.isSignOpen
       ) {
         if (k === 'b' || k === 'i') {
           setIsMochilaOpen(false);
-          playSfx('click');
+          actionRefs.current.playSfx('click');
         }
         if (k === 'e') {
           setActiveSign(null);
           setIsChestOpen(false);
-          playSfx('click');
+          setIsShopOpen(false);
+          actionRefs.current.playSfx('click');
         }
         return;
       }
@@ -2493,20 +2814,23 @@ export const PlayablePrototypeSection: React.FC = () => {
       if (k === 'a' || k === 'arrowleft') gameStateRef.current.keys.a = true;
       if (k === 'd' || k === 'arrowright') gameStateRef.current.keys.d = true;
 
-      // Espaço: PULAR
       if (e.code === 'Space') {
         e.preventDefault();
         if (gameStateRef.current.isGrounded) {
           gameStateRef.current.playerVelocity.y = 6.2;
           gameStateRef.current.isGrounded = false;
-          playSfx('click');
-          setInteractionMsg('Pulou! (Barra de Espaço)');
+          actionRefs.current.playSfx('click');
         }
       }
 
-      // Q: Dropar item da mão no chão (flutuará por 30s)
       if (k === 'q') {
-        const { equippedRight: er, equippedLeft: el, dropItemAtPlayer: dropFn, setEquippedRight: setEr, setEquippedLeft: setEl } = actionRefs.current;
+        const {
+          equippedRight: er,
+          equippedLeft: el,
+          dropItemAtPlayer: dropFn,
+          setEquippedRight: setEr,
+          setEquippedLeft: setEl,
+        } = actionRefs.current;
         if (er) {
           dropFn(er);
           setEr(null);
@@ -2517,22 +2841,19 @@ export const PlayablePrototypeSection: React.FC = () => {
           setEl(null);
           return;
         }
-        setInteractionMsg('⚠️ Nenhuma ferramenta ou item equipado na mão para dropar com a tecla [Q].');
+        setInteractionMsg('⚠️ Nenhuma ferramenta ou item equipado na mão para dropar com [Q].');
         return;
       }
 
-      // E: Ação contextual / Colher / Placas / Baú / Pipoca / Pegar item do chão
       if (k === 'e') {
         handleContextAction();
       }
 
-      // B ou I: Mochila
       if (k === 'b' || k === 'i') {
         setIsMochilaOpen((prev) => !prev);
-        playSfx('click');
+        actionRefs.current.playSfx('click');
       }
 
-      // Tecla V: Visão Livre ao jogador (pressionar para mover a visão sem virar o personagem)
       if (k === 'v' && !e.repeat) {
         if (!gameStateRef.current.isFreeLook) {
           gameStateRef.current.isFreeLook = true;
@@ -2540,11 +2861,10 @@ export const PlayablePrototypeSection: React.FC = () => {
           gameStateRef.current.freeLookOriginPitch = gameStateRef.current.cameraPitch;
           gameStateRef.current.lockedPlayerYaw = playerGroup.rotation.y;
           setIsFreeLookActive(true);
-          setInteractionMsg('👀 Visão Livre [V] ativada! Mova o mouse para girar a câmera sem virar o personagem.');
+          setInteractionMsg('👀 Visão Livre [V] ativada! Solte V para voltar à direção original.');
         }
       }
 
-      // Hotbar 1 a 8 rápida: se já estiver em uso, desequipa e volta para a mochila!
       if (['1', '2', '3', '4', '5', '6', '7', '8'].includes(k)) {
         const slot = Number(k);
         const {
@@ -2563,7 +2883,7 @@ export const PlayablePrototypeSection: React.FC = () => {
         } else {
           const item = inv.find((i) => i.slotNumber === slot);
           if (item) {
-            playSfx('equip');
+            actionRefs.current.playSfx('equip');
             if (item.allowedHand === 'left_only') {
               eqLeft(item.id);
             } else {
@@ -2581,26 +2901,22 @@ export const PlayablePrototypeSection: React.FC = () => {
       if (k === 'a' || k === 'arrowleft') gameStateRef.current.keys.a = false;
       if (k === 'd' || k === 'arrowright') gameStateRef.current.keys.d = false;
 
-      // Ao soltar a tecla V, a visão volta à posição originalmente iniciada!
-      if (k === 'v') {
-        if (gameStateRef.current.isFreeLook) {
-          gameStateRef.current.isFreeLook = false;
-          gameStateRef.current.cameraYaw = gameStateRef.current.freeLookOriginYaw;
-          gameStateRef.current.cameraPitch = gameStateRef.current.freeLookOriginPitch;
-          setIsFreeLookActive(false);
-          setInteractionMsg('Visão retornou à posição original do personagem.');
-        }
+      if (k === 'v' && gameStateRef.current.isFreeLook) {
+        gameStateRef.current.isFreeLook = false;
+        gameStateRef.current.cameraYaw = gameStateRef.current.freeLookOriginYaw;
+        gameStateRef.current.cameraPitch = gameStateRef.current.freeLookOriginPitch;
+        setIsFreeLookActive(false);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
 
-    // Ação E contextual
+    // Ação contextual [E]
     const handleContextAction = () => {
       const pPos = gameStateRef.current.playerPos;
 
-      // 0. Recolher item dropado no chão próximo (distância < 2.4m) - apenas UMA vez!
+      // 0. Recolher item dropado no chão (apenas UMA vez)
       const drops = droppedWorldItemsRef.current || [];
       const nearDrop = drops.find(
         (drop) =>
@@ -2613,74 +2929,78 @@ export const PlayablePrototypeSection: React.FC = () => {
         return;
       }
 
-      // 1. Baú Rústico da Fazenda (na varanda da casa)
-      if (pPos.distanceTo(new THREE.Vector3(-3.5, 0.1, -1.8)) < 2.2) {
+      // 1. Baú Inicial de Antônio Santos (na varanda)
+      if (pPos.distanceTo(new THREE.Vector3(-3.5, 0.1, -1.8)) < 2.3) {
         setIsChestOpen((prev) => !prev);
-        playSfx('click');
+        actionRefs.current.playSfx('click');
         return;
       }
 
-      // 2. Placa do Galinheiro (próximo à Pipoca)
+      // 2. Banca Rural de Suprimentos & Venda (Ouros)
+      if (pPos.distanceTo(new THREE.Vector3(4.5, 0, 7.8)) < 2.8) {
+        setIsShopOpen((prev) => !prev);
+        actionRefs.current.playSfx('click');
+        return;
+      }
+
+      // 3. Poço Antigo da Fazenda
+      if (pPos.distanceTo(new THREE.Vector3(-5.8, 0, 5.5)) < 2.4) {
+        actionRefs.current.playSfx('click');
+        setInteractionMsg('🪣 Poço de água limpa da Fazenda Santos. Água fresca disponível para seu regador.');
+        return;
+      }
+
+      // 4. Placa do Galinheiro
       if (pPos.distanceTo(new THREE.Vector3(-2.8, 0, -2.5)) < 2.0) {
         setActiveSign((prev) => (prev === 'coop' ? null : 'coop'));
-        playSfx('click');
+        actionRefs.current.playSfx('click');
         return;
       }
 
-      // 3. Placa do Celeiro & Curral
+      // 5. Placa do Celeiro
       if (pPos.distanceTo(new THREE.Vector3(5.5, 0, -3.5)) < 2.2) {
         setActiveSign((prev) => (prev === 'barn' ? null : 'barn'));
-        playSfx('click');
+        actionRefs.current.playSfx('click');
         return;
       }
 
-      // 4. Pipoca (Galinha)
+      // 6. Galinha Pipoca
       if (pPos.distanceTo(chickenGroup.position) < 2.0) {
         setPipocaLove((prev) => prev + 1);
-        playSfx('harvest');
+        actionRefs.current.playSfx('harvest');
         setInteractionMsg('🐔 Pipoca cocoricou feliz! Carinho realizado.');
         return;
       }
 
-      // 5. Leiras de terra (colheita ou preparação)
-      let plotFound = false;
-      gameStateRef.current.plots.forEach((p) => {
-        const plotVec = new THREE.Vector3(p.x, 0, p.z);
-        if (pPos.distanceTo(plotVec) < 1.8) {
-          plotFound = true;
-          if (p.status === 'grown') {
-            p.status = 'dry';
-            actionRefs.current.harvestCorn();
-          } else if (p.status === 'dry') {
-            // Verifica se tem enxada na mão direita
-            if (gameStateRef.current.rightHandItem === 'item-enxada') {
-              p.status = 'watered';
-              setStamina((st) => Math.max(0, st - 2));
-              setInteractionMsg('⛏️ Leira arada com a Enxada de Ferro na mão direita!');
-            } else {
-              setInteractionMsg('⚠️ Solo seco e duro. Você precisa equipar a ENXADA na mão direita para arar a terra!');
-            }
-          } else if (p.status === 'watered') {
-            // Verifica se tem sementes na mão direita ou esquerda
-            const hasSeeds =
-              gameStateRef.current.rightHandItem === 'item-sementes' ||
-              gameStateRef.current.leftHandItem === 'item-sementes';
-            if (hasSeeds) {
-              p.status = 'planted';
-              setInteractionMsg('🌽 Sementes de Milho semeadas no solo úmido!');
-            } else {
-              setInteractionMsg('⚠️ Você precisa equipar as SEMENTES DE MILHO na mão (direita ou esquerda) para semear!');
-            }
-          } else if (p.status === 'planted') {
-            p.status = 'grown';
-            setInteractionMsg('🌽 O milho cresceu e está pronto para colheita!');
-          }
+      // 7. Colher plantação madura no canteiro
+      const nearPlot = findNearestPlot(2.1);
+      if (nearPlot) {
+        if (nearPlot.status === 'grown') {
+          actionRefs.current.harvestPlot(nearPlot.id);
+        } else if (nearPlot.status === 'planted') {
+          setInteractionMsg(
+            nearPlot.growthProgress > 0
+              ? `🌱 ${nearPlot.cropType} crescendo (${Math.round(nearPlot.growthProgress)}%).`
+              : `⚠️ ${nearPlot.cropType} está em solo seco. Regue com o Regador Básico [LMB]!`
+          );
+        } else {
+          setInteractionMsg('🌱 Canteiro pronto para receber sementes [LMB ou RMB com semente equipada].');
         }
-      });
-
-      if (!plotFound) {
-        setInteractionMsg('Pressione E perto das leiras para colher ou perto da Pipoca.');
+        return;
       }
+
+      // 8. Dica contextual sobre obstáculo próximo
+      const nearObs = findNearestObstacle(2.4);
+      if (nearObs) {
+        setInteractionMsg(
+          `🪵 ${nearObs.label}: equipe ${nearObs.requiredTool.toUpperCase()} (Nível ${nearObs.requiredTier}) na Mão Direita e clique LMB para limpar.`
+        );
+        return;
+      }
+
+      setInteractionMsg(
+        'Explore a Fazenda Santos: abra o Baú de Antônio na varanda, limpe o mato ou visite a Banca Rural (Ouros).'
+      );
     };
 
     // Grupo para renderizar itens dropados flutuando no chão (30s)
@@ -2688,44 +3008,71 @@ export const PlayablePrototypeSection: React.FC = () => {
     scene.add(droppedItemsGroup);
     const droppedMeshesMap = new Map<string, THREE.Group>();
     let lastNearbyKey = '';
+    let lastPromptStr = '';
+    let promptAccum = 0;
 
-    // Animation Loop
-    let animationFrameId: number;
-    let clock = new THREE.Clock();
+    let animationFrameId = 0;
+    let swTimeoutId = 0;
+    const clock = new THREE.Clock();
+    const _forward = new THREE.Vector3();
+    const _right = new THREE.Vector3();
+    const _moveDir = new THREE.Vector3();
+    const _dropCheckVec = new THREE.Vector3();
+    const _skyDayColor = new THREE.Color(0xcbe0f2);
+    const _skyNightColor = new THREE.Color(0x070b14);
+
+    function afterDraw(cb: () => void) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+      gl.flush();
+      const poll = () => {
+        if (isSceneDisposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+        if (state === gl.UNSIGNALED) {
+          swTimeoutId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          swTimeoutId = window.setTimeout(cb, 80);
+        }
+      };
+      swTimeoutId = window.setTimeout(poll, 5);
+    }
 
     const animate = () => {
-      const delta = clock.getDelta();
+      if (isSceneDisposed) return;
+      const delta = Math.min(0.05, clock.getDelta());
       const elapsed = clock.getElapsedTime();
       const keys = gameStateRef.current.keys;
       const moveSpeed = 5.2 * delta;
       const yaw = gameStateRef.current.cameraYaw;
 
-      // Se a tecla V (Visão Livre) estiver ativa: o personagem NÃO vira, apenas a câmera gira em órbita
       if (gameStateRef.current.isFreeLook) {
         playerGroup.rotation.y = gameStateRef.current.lockedPlayerYaw;
       } else {
-        // O PERSONAGEM OLHA PARA ONDE O MOUSE ESTIVER APONTANDO
         playerGroup.rotation.y = yaw;
       }
 
-      // WASD movimenta relativo à direção em que o personagem está virado
       const moveYaw = gameStateRef.current.isFreeLook ? gameStateRef.current.lockedPlayerYaw : yaw;
-      const forward = new THREE.Vector3(-Math.sin(moveYaw), 0, -Math.cos(moveYaw)).normalize();
-      const right = new THREE.Vector3(Math.cos(moveYaw), 0, -Math.sin(moveYaw)).normalize();
+      _forward.set(-Math.sin(moveYaw), 0, -Math.cos(moveYaw)).normalize();
+      _right.set(Math.cos(moveYaw), 0, -Math.sin(moveYaw)).normalize();
 
-      const moveDir = new THREE.Vector3();
-      if (keys.w) moveDir.add(forward);
-      if (keys.s) moveDir.sub(forward);
-      if (keys.d) moveDir.add(right);
-      if (keys.a) moveDir.sub(right);
+      _moveDir.set(0, 0, 0);
+      if (keys.w) _moveDir.add(_forward);
+      if (keys.s) _moveDir.sub(_forward);
+      if (keys.d) _moveDir.add(_right);
+      if (keys.a) _moveDir.sub(_right);
 
-      if (moveDir.lengthSq() > 0) {
-        moveDir.normalize();
-        gameStateRef.current.playerPos.x += moveDir.x * moveSpeed;
-        gameStateRef.current.playerPos.z += moveDir.z * moveSpeed;
+      if (_moveDir.lengthSq() > 0) {
+        _moveDir.normalize();
+        const nextX = Math.max(-24, Math.min(24, gameStateRef.current.playerPos.x + _moveDir.x * moveSpeed));
+        const nextZ = Math.max(-24, Math.min(24, gameStateRef.current.playerPos.z + _moveDir.z * moveSpeed));
+        gameStateRef.current.playerPos.x = nextX;
+        gameStateRef.current.playerPos.z = nextZ;
       }
 
-      // Jump & Gravity Physics
       if (!gameStateRef.current.isGrounded) {
         gameStateRef.current.playerVelocity.y -= 18.0 * delta;
         gameStateRef.current.playerPos.y += gameStateRef.current.playerVelocity.y * delta;
@@ -2739,50 +3086,148 @@ export const PlayablePrototypeSection: React.FC = () => {
 
       playerGroup.position.copy(gameStateRef.current.playerPos);
 
-      // Visibilidade da mochila 3D nas costas do personagem
+      // Atualiza aparência de armaduras e mochila ao vivo sem reconstruir WebGL
+      torsoMat.color.setHex(gameStateRef.current.chestArmor === 'armor-peitoral' ? 0x654321 : 0x224870);
+      legsMat.color.setHex(gameStateRef.current.legsArmor === 'armor-calca-jeans' ? 0x243b53 : 0x47321e);
+      bootMat.color.setHex(gameStateRef.current.bootsArmor === 'armor-botina' ? 0x2b1d12 : 0x1f2937);
+      strawHatGroup.visible = gameStateRef.current.headArmor === 'armor-chapeu';
+      cedarHelmetMesh.visible = !!gameStateRef.current.headArmor && gameStateRef.current.headArmor !== 'armor-chapeu';
       backpackGroup.visible = gameStateRef.current.equippedBackpack;
 
-      // Third Person Camera Orbit with Mouse
+      // Câmera em 3ª pessoa
       const pitch = gameStateRef.current.cameraPitch;
       const camDist = 8.5;
-      const camX = playerGroup.position.x + Math.sin(yaw) * Math.cos(pitch) * camDist;
-      const camY = playerGroup.position.y + Math.sin(pitch) * camDist + 1.2;
-      const camZ = playerGroup.position.z + Math.cos(yaw) * Math.cos(pitch) * camDist;
-
-      camera.position.set(camX, camY, camZ);
+      camera.position.set(
+        playerGroup.position.x + Math.sin(yaw) * Math.cos(pitch) * camDist,
+        playerGroup.position.y + Math.sin(pitch) * camDist + 1.2,
+        playerGroup.position.z + Math.cos(yaw) * Math.cos(pitch) * camDist
+      );
       camera.lookAt(playerGroup.position.x, playerGroup.position.y + 1.2, playerGroup.position.z);
 
-      // Visibility of Right Hand meshes based on rightHandItem state
-      const rh = gameStateRef.current.rightHandItem;
-      swordMeshGroup.visible = rh === 'item-espada';
-      hoeMeshGroup.visible = rh === 'item-enxada';
-      wateringCanMesh.visible = rh === 'item-regador';
-      seedBagMeshRight.visible = rh === 'item-sementes';
+      // Visibilidade das ferramentas da Mão Direita
+      const rhItem = equippedRightRef.current;
+      toolMeshes.sword.visible = rhItem?.toolRole === 'espada';
+      toolMeshes.axe.visible = rhItem?.toolRole === 'machado';
+      toolMeshes.pickaxe.visible = rhItem?.toolRole === 'picareta';
+      toolMeshes.hoe.visible = rhItem?.toolRole === 'enxada';
+      toolMeshes.rake.visible = rhItem?.toolRole === 'ancinho';
+      toolMeshes.sickle.visible = rhItem?.toolRole === 'foice';
+      toolMeshes.wateringCan.visible = rhItem?.toolRole === 'regador';
+      toolMeshes.seedBag.visible = rhItem?.category === 'Semente';
+      toolMeshes.fertilizerBag.visible = rhItem?.category === 'Fertilizante';
 
-      // Visibility of Left Hand meshes based on leftHandItem state
-      const lh = gameStateRef.current.leftHandItem;
-      lanternCase.visible = lh === 'item-lanterna';
-      lanternLight.visible = (lh === 'item-lanterna' || lh === 'item-tocha') && gameStateRef.current.lanternOn;
-      shieldMesh.visible = lh === 'item-escudo';
-      torchMesh.visible = lh === 'item-tocha';
-      breadMesh.visible = lh === 'item-comida';
-      seedBagMeshLeft.visible = lh === 'item-sementes';
+      // Visibilidade da Mão Esquerda
+      const lhItem = equippedLeftRef.current;
+      lanternCase.visible = lhItem?.id === 'item-lanterna';
+      lanternLight.visible =
+        (lhItem?.id === 'item-lanterna' || lhItem?.id === 'item-tocha') &&
+        gameStateRef.current.lanternOn;
+      shieldMesh.visible = lhItem?.id === 'item-escudo';
+      torchMesh.visible = lhItem?.id === 'item-tocha';
+      breadMesh.visible = lhItem?.category === 'Consumível';
+      seedBagMeshLeft.visible = lhItem?.category === 'Semente';
+      fertilizerBagMeshLeft.visible = lhItem?.category === 'Fertilizante';
 
-      // Shield Raised animation (ergue para a frente para bloquear)
-      if (lh === 'item-escudo') {
-        shieldMesh.position.z = isShieldRaised ? -0.35 : -0.15;
-        shieldMesh.position.x = isShieldRaised ? -0.2 : -0.1;
+      if (lhItem?.id === 'item-escudo') {
+        const raised = gameStateRef.current.isShieldRaised;
+        shieldMesh.position.z = raised ? -0.35 : -0.15;
+        shieldMesh.position.x = raised ? -0.2 : -0.1;
       }
 
-      // Renderização e flutuação dos itens dropados no chão (30 segundos)
+      // Sincroniza obstáculos 3D removidos e recém-gerados (resíduos)
+      if (lastObstaclesVersion !== gameStateRef.current.obstaclesVersion) {
+        lastObstaclesVersion = gameStateRef.current.obstaclesVersion;
+        const activeIds = new Set<string>();
+        for (const obs of gameStateRef.current.obstacles) {
+          if (obs.removed) continue;
+          activeIds.add(obs.id);
+          if (!obstacleMeshesMap.has(obs.id)) {
+            const mesh = createObstacleMesh(obs, textures, castShadow, envGltfPack);
+            obstaclesGroup.add(mesh);
+            obstacleMeshesMap.set(obs.id, mesh);
+          }
+        }
+        for (const [id, mesh] of obstacleMeshesMap.entries()) {
+          if (!activeIds.has(id)) {
+            obstaclesGroup.remove(mesh);
+            obstacleMeshesMap.delete(id);
+          }
+        }
+      }
+
+      // Sincroniza canteiros preparados pelo jogador
+      if (lastPlotsVersion !== gameStateRef.current.plotsVersion) {
+        lastPlotsVersion = gameStateRef.current.plotsVersion;
+        plotsGroup.clear();
+        for (const plot of gameStateRef.current.plots) {
+          plotsGroup.add(createPlotMesh(plot, textures, castShadow));
+        }
+      }
+
+      // Prompt contextual próximo (throttled ~150ms)
+      promptAccum += delta;
+      if (promptAccum >= 0.15) {
+        promptAccum = 0;
+        const pPos = gameStateRef.current.playerPos;
+        let nextPrompt: string | null = null;
+
+        if (pPos.distanceTo(new THREE.Vector3(-3.5, 0.1, -1.8)) < 2.3) {
+          nextPrompt = '[E] Abrir Baú Inicial de Antônio Santos (Legado do Avô)';
+        } else if (pPos.distanceTo(new THREE.Vector3(4.5, 0, 7.8)) < 2.8) {
+          nextPrompt = '[E] Abrir Banca Rural de Suprimentos & Venda (Ouros)';
+        } else if (pPos.distanceTo(new THREE.Vector3(-5.8, 0, 5.5)) < 2.4) {
+          nextPrompt = '[E] Inspecionar Poço Antigo da Fazenda';
+        } else if (pPos.distanceTo(new THREE.Vector3(-2.8, 0, -2.5)) < 2.0) {
+          nextPrompt = '[E] Ler Placa do Galinheiro';
+        } else if (pPos.distanceTo(new THREE.Vector3(5.5, 0, -3.5)) < 2.2) {
+          nextPrompt = '[E] Ler Placa do Celeiro & Curral';
+        } else {
+          const nearPlot = findNearestPlot(2.1);
+          if (nearPlot) {
+            if (nearPlot.status === 'grown') {
+              nextPrompt = `[E] Colher ${nearPlot.cropType}`;
+            } else if (nearPlot.status === 'planted') {
+              nextPrompt =
+                nearPlot.growthProgress > 0
+                  ? `🌱 ${nearPlot.cropType} (${Math.round(nearPlot.growthProgress)}%)`
+                  : `⚠️ ${nearPlot.cropType} em solo seco — regue com o Regador [LMB]`;
+            } else if (nearPlot.status === 'watered') {
+              nextPrompt = '💧 Canteiro irrigado — plante sementes com [LMB/RMB]';
+            } else {
+              nextPrompt = '⚒️ Canteiro seco — regue com Regador ou plante sementes';
+            }
+          } else {
+            const nearObs = findNearestObstacle(2.3);
+            if (nearObs) {
+              const reqLabel =
+                nearObs.requiredTool === 'foice'
+                  ? 'Foice Básica'
+                  : nearObs.requiredTool === 'ancinho'
+                  ? 'Ancinho Básico'
+                  : nearObs.requiredTool === 'machado'
+                  ? `Machado Nv.${nearObs.requiredTier}`
+                  : `Picareta Nv.${nearObs.requiredTier}`;
+              nextPrompt = `${nearObs.label} (${nearObs.hp}/${nearObs.maxHp}) • Requer: ${reqLabel} [LMB]`;
+            }
+          }
+        }
+
+        const keyStr = nextPrompt || '';
+        if (keyStr !== lastPromptStr) {
+          lastPromptStr = keyStr;
+          actionRefs.current.setNearbyPrompt(nextPrompt);
+        }
+      }
+
+      // Itens dropados flutuando no chão (30s)
       const nowMs = Date.now();
       const activeDrops = (droppedWorldItemsRef.current || []).filter(
         (d) => nowMs < d.expiresAt && !collectedDropIdsRef.current.has(d.id)
       );
-      const activeIds = new Set(activeDrops.map((d) => d.id));
+      const activeDropIds = new Set(activeDrops.map((d) => d.id));
 
       for (const [id, meshGroup] of droppedMeshesMap.entries()) {
-        if (!activeIds.has(id)) {
+        if (!activeDropIds.has(id)) {
           droppedItemsGroup.remove(meshGroup);
           droppedMeshesMap.delete(id);
         }
@@ -2802,7 +3247,7 @@ export const PlayablePrototypeSection: React.FC = () => {
               ? 0xf59e0b
               : d.item.category === 'Mochila'
               ? 0x8b5a2b
-              : d.item.category === 'Semente' || d.item.category === 'Colheita'
+              : d.item.category === 'Semente' || d.item.category === 'Colheita' || d.item.category === 'Fertilizante'
               ? 0x22c55e
               : 0x38bdf8;
           const itemBox = new THREE.Mesh(
@@ -2837,7 +3282,8 @@ export const PlayablePrototypeSection: React.FC = () => {
           core.rotation.y += delta * 2.1;
         }
 
-        const dist = gameStateRef.current.playerPos.distanceTo(new THREE.Vector3(d.x, d.y, d.z));
+        _dropCheckVec.set(d.x, d.y, d.z);
+        const dist = gameStateRef.current.playerPos.distanceTo(_dropCheckVec);
         if (dist < closestDist) {
           closestDist = dist;
           closestDrop = {
@@ -2855,21 +3301,27 @@ export const PlayablePrototypeSection: React.FC = () => {
         setNearbyDrop(closestDrop);
       }
 
-      // Pipoca animation
+      // Animação da galinha Pipoca
       const chTime = elapsed * 2;
       chickenGroup.position.x = -2 + Math.sin(chTime * 0.5) * 0.6;
       chickenGroup.rotation.y = Math.sin(chTime * 0.3) * 0.8;
 
-      // Day / Night
+      // Ciclo Dia / Noite
       const night = gameStateRef.current.isNight;
-      const targetBg = night ? new THREE.Color(0x070b14) : new THREE.Color(0xdceaf8);
-      scene.background = targetBg;
-      scene.fog = new THREE.FogExp2(night ? 0x070b14 : 0xdceaf8, night ? 0.04 : 0.02);
-      dirLight.intensity = night ? 0.15 : 1.3;
-      hemiLight.intensity = night ? 0.2 : 0.6;
+      scene.background = night ? _skyNightColor : _skyDayColor;
+      if (scene.fog instanceof THREE.FogExp2) {
+        scene.fog.color.copy(night ? _skyNightColor : _skyDayColor);
+        scene.fog.density = night ? 0.038 : 0.018;
+      }
+      dirLight.intensity = night ? 0.18 : 1.35;
+      hemiLight.intensity = night ? 0.22 : 0.65;
 
       renderer.render(scene, camera);
-      animationFrameId = requestAnimationFrame(animate);
+      if (isSoftwareGl) {
+        afterDraw(animate);
+      } else {
+        animationFrameId = requestAnimationFrame(animate);
+      }
     };
 
     animationFrameId = requestAnimationFrame(animate);
@@ -2884,6 +3336,7 @@ export const PlayablePrototypeSection: React.FC = () => {
     window.addEventListener('resize', handleResize);
 
     return () => {
+      isSceneDisposed = true;
       canvas.removeEventListener('mouseenter', handleCanvasMouseEnter);
       canvas.removeEventListener('mouseleave', handleCanvasMouseLeave);
       canvas.removeEventListener('mousedown', handleMouseDown);
@@ -2895,9 +3348,13 @@ export const PlayablePrototypeSection: React.FC = () => {
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('resize', handleResize);
       cancelAnimationFrame(animationFrameId);
+      window.clearTimeout(swTimeoutId);
+      envGltfPack?.dispose();
+      envTexture.dispose();
+      pmremGenerator.dispose();
       renderer.dispose();
     };
-  }, [chestArmor, headArmor, legsArmor, bootsArmor, isShieldRaised]);
+  }, []);
 
   const activeRightItemObj = equippedRight;
   const activeLeftItemObj = equippedLeft;
@@ -2911,17 +3368,19 @@ export const PlayablePrototypeSection: React.FC = () => {
       {/* Header */}
       <div>
         <div className="flex items-center gap-2 text-xs text-amber-400 font-mono tracking-wide mb-1">
-          <span>PROTÓTIPO 3D PC</span>
+          <span>VALE DO CEDRO — MÓDULO 02</span>
           <span>·</span>
-          <span>SISTEMA DUAL-HAND & ARMADURAS</span>
+          <span>FAZENDA ABANDONADA & RECONSTRUÇÃO</span>
           <span>·</span>
-          <span className="text-emerald-400">OLHAR FIXO PARA FRENTE</span>
+          <span className="text-emerald-400">LEGADO DE ANTÔNIO SANTOS</span>
         </div>
         <h1 className="text-2xl font-bold text-white tracking-tight">
-          Protótipo 3D: Sistema de Mão Direita, Mão Esquerda & Armadura
+          Protótipo 3D: Fazenda Santos Deteriorada & Primeiras Atividades
         </h1>
         <p className="text-sm text-slate-300 mt-1">
-          O personagem <strong>sempre olha para a frente</strong> na direção da câmera. Mova o mouse livremente sobre a tela para direcionar a visão (sem precisar clicar). <strong>LMB</strong> aciona a mão direita (ataque/ferramenta) e <strong>RMB</strong> aciona a mão esquerda (lanterna/escudo/comida).
+          Luca Santos assume a propriedade tomada pelo mato, pedras e árvores. Comece abrindo o{' '}
+          <strong>Baú de Antônio</strong> na varanda (<kbd className="px-1 bg-slate-800 rounded">E</kbd>) para pegar suas
+          6 ferramentas básicas e utilize seus <strong>1.000 Ouros</strong> iniciais na Banca Rural.
         </p>
       </div>
 
@@ -2929,16 +3388,20 @@ export const PlayablePrototypeSection: React.FC = () => {
       <div className="relative rounded-2xl overflow-hidden border border-[#233144] bg-[#0c1017] shadow-2xl select-none">
         {/* Top HUD Overlay — Clean & Minimalista */}
         <div className="absolute top-4 left-4 right-4 z-20 flex flex-wrap items-center justify-between gap-3 pointer-events-none">
-          {/* Status Left — Clean: Apenas Vida e Estamina */}
-          <div className="flex items-center gap-2 pointer-events-auto bg-[#0f1520]/85 backdrop-blur-md px-3.5 py-1.5 rounded-lg border border-[#223043] text-xs font-mono">
-            {/* Health / Vida: 100 */}
+          {/* Status Left — Clean: Vida, Estamina e Ouros */}
+          <div className="flex items-center gap-2 pointer-events-auto bg-[#0f1520]/95 px-3.5 py-1.5 rounded-lg border border-[#223043] text-xs font-mono shadow-lg">
             <div className="flex items-center gap-1 text-rose-400 font-bold">
               <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500" />
               <span>Vida: {health} / 100</span>
             </div>
             <span className="text-slate-500">·</span>
             <span className="text-slate-300">Estamina:</span>
-            <span className="text-amber-400 font-bold">{stamina} / 250</span>
+            <span className="text-amber-400 font-bold">{Math.round(stamina)} / 250</span>
+            <span className="text-slate-500">·</span>
+            <div className="flex items-center gap-1 text-amber-300 font-bold" title="Moeda oficial de Vale do Cedro">
+              <Coins className="w-3.5 h-3.5 text-amber-400" />
+              <span>{goldOuros.toLocaleString('pt-BR')} Ouros</span>
+            </div>
           </div>
 
           {/* Controls Right */}
@@ -2948,7 +3411,7 @@ export const PlayablePrototypeSection: React.FC = () => {
                 setIsSettingsOpen(true);
                 playSfx('click');
               }}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#131b26]/90 hover:bg-[#1a2535] text-slate-200 border border-[#27374b] hover:border-amber-400/60 transition-all flex items-center gap-1.5 cursor-pointer backdrop-blur-md shadow-sm"
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#131b26]/95 hover:bg-[#1a2535] text-slate-200 border border-[#27374b] hover:border-amber-400/60 transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
               title="Configurações do Jogo (Som, Música, Sensibilidade, Controles) [ESC]"
             >
               <Settings className="w-3.5 h-3.5 text-amber-400" />
@@ -2959,7 +3422,7 @@ export const PlayablePrototypeSection: React.FC = () => {
                 setIsNight((prev) => !prev);
                 playSfx('click');
               }}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#131b26]/90 hover:bg-[#1a2535] text-slate-200 border border-[#27374b] transition-all flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#131b26]/95 hover:bg-[#1a2535] text-slate-200 border border-[#27374b] transition-all flex items-center gap-1.5 cursor-pointer"
             >
               {isNight ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-cyan-400" />}
               <span>{isNight ? 'Manhã' : 'Noite'}</span>
@@ -2981,7 +3444,7 @@ export const PlayablePrototypeSection: React.FC = () => {
         />
 
         {/* Mira Central / Crosshair quando o mouse está fixado no centro */}
-        {isPointerLocked && !isMochilaOpen && !isChestOpen && !activeSign && !isSettingsOpen && (
+        {isPointerLocked && !isMochilaOpen && !isChestOpen && !isShopOpen && !activeSign && !isSettingsOpen && (
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-30 flex items-center justify-center">
             <div className="w-1.5 h-1.5 bg-amber-400 rounded-full shadow-lg ring-2 ring-black/50" />
             <div className="absolute w-4 h-0.5 bg-white/70" />
@@ -2990,31 +3453,41 @@ export const PlayablePrototypeSection: React.FC = () => {
         )}
 
         {/* Indicador de Trava de Mouse se não estiver travado */}
-        {!isPointerLocked && !isMochilaOpen && !isChestOpen && !activeSign && !isSettingsOpen && (
+        {!isPointerLocked && !isMochilaOpen && !isChestOpen && !isShopOpen && !activeSign && !isSettingsOpen && (
           <div
             onClick={() => {
               const canvas = mountRef.current?.querySelector('canvas');
               if (canvas) canvas.requestPointerLock();
             }}
-            className="absolute top-4 left-1/2 -translate-x-1/2 z-30 bg-black/85 hover:bg-black text-amber-300 border border-amber-500/50 px-3.5 py-1.5 rounded-full text-xs font-mono font-semibold cursor-pointer shadow-xl backdrop-blur-md flex items-center gap-2 animate-pulse"
+            className="absolute top-4 left-1/2 -translate-x-1/2 z-30 bg-[#0d121a]/95 hover:bg-black text-amber-300 border border-amber-500/50 px-3.5 py-1.5 rounded-full text-xs font-mono font-semibold cursor-pointer shadow-xl flex items-center gap-2"
           >
             <MousePointer className="w-3.5 h-3.5 text-amber-400" />
-            <span>Clique na tela para travar o mouse no centro [ESC para liberar cursor]</span>
+            <span>Clique na tela para travar o mouse [ESC libera cursor]</span>
           </div>
         )}
 
         {/* Indicador de Visão Livre [V] */}
         {isFreeLookActive && (
-          <div className="absolute top-12 left-1/2 -translate-x-1/2 z-30 bg-cyan-950/95 text-cyan-200 border border-cyan-400/80 px-4 py-1.5 rounded-full text-xs font-mono font-bold shadow-xl backdrop-blur-md flex items-center gap-2 animate-bounce">
+          <div className="absolute top-12 left-1/2 -translate-x-1/2 z-30 bg-cyan-950/95 text-cyan-200 border border-cyan-400/80 px-4 py-1.5 rounded-full text-xs font-mono font-bold shadow-xl flex items-center gap-2">
             <span>👀 VISÃO LIVRE ATIVA [V]</span>
             <span className="text-[10px] text-cyan-300/80 font-normal">• Solte V para retornar à posição original</span>
           </div>
         )}
 
-        {/* Aviso de Item Dropado no Chão (30s) */}
-        {nearbyDrop && !isMochilaOpen && !isChestOpen && !activeSign && !isSettingsOpen && (
+        {/* Prompt Contextual de Proximidade (Baú, Banca, Obstáculo, Canteiro ou Placa) */}
+        {nearbyPrompt && !nearbyDrop && !isMochilaOpen && !isChestOpen && !isShopOpen && !activeSign && !isSettingsOpen && (
           <div className="absolute bottom-32 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
-            <div className="bg-amber-950/95 border border-amber-400/80 text-amber-100 px-3.5 py-1.5 rounded-xl shadow-2xl flex items-center gap-2 text-xs font-mono animate-pulse">
+            <div className="bg-[#0e1722]/95 border border-emerald-500/60 text-emerald-100 px-3.5 py-1.5 rounded-xl shadow-2xl flex items-center gap-2 text-xs font-mono">
+              <Hammer className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>{nearbyPrompt}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Aviso de Item Dropado no Chão (30s) */}
+        {nearbyDrop && !isMochilaOpen && !isChestOpen && !isShopOpen && !activeSign && !isSettingsOpen && (
+          <div className="absolute bottom-32 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
+            <div className="bg-amber-950/95 border border-amber-400/80 text-amber-100 px-3.5 py-1.5 rounded-xl shadow-2xl flex items-center gap-2 text-xs font-mono">
               <span className="text-base">{nearbyDrop.icon}</span>
               <span>
                 Pressione <strong className="text-amber-300 font-black">[E]</strong> para pegar{' '}
@@ -3029,12 +3502,12 @@ export const PlayablePrototypeSection: React.FC = () => {
 
         {/* Feedback Banner Minimalista */}
         <div className="absolute bottom-20 left-4 right-4 z-20 pointer-events-none">
-          <div className="bg-[#0e141e]/90 backdrop-blur-md px-4 py-2 rounded-xl border border-[#243346] text-xs text-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2">
+          <div className="bg-[#0e141e]/95 px-4 py-2 rounded-xl border border-[#243346] text-xs text-slate-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
               <Info className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>{interactionMsg}</span>
+              <span className="truncate">{interactionMsg}</span>
             </div>
-            <div className="hidden sm:flex items-center gap-2 font-mono text-[11px] text-slate-300">
+            <div className="hidden lg:flex items-center gap-2 font-mono text-[11px] text-slate-300 shrink-0">
               <span className="text-amber-400 font-bold">LMB:</span> Mão Direita
               <span className="text-slate-500">·</span>
               <span className="text-cyan-400 font-bold">RMB:</span> Mão Esquerda
@@ -3043,9 +3516,7 @@ export const PlayablePrototypeSection: React.FC = () => {
               <span className="text-slate-500">·</span>
               <span className="text-purple-400 font-bold">[V]:</span> Visão Livre
               <span className="text-slate-500">·</span>
-              <span className="text-slate-200 font-bold">Espaço:</span> Pular
-              <span className="text-slate-500">·</span>
-              <span className="text-emerald-400 font-bold">E:</span> Interagir / Pegar
+              <span className="text-emerald-400 font-bold">E:</span> Interagir
               <span className="text-slate-500">·</span>
               <span className="text-amber-400 font-bold">B:</span> Mochila
             </div>
@@ -3397,7 +3868,7 @@ export const PlayablePrototypeSection: React.FC = () => {
                       personagem
                     </span>
                     <span className="text-[9px] font-mono text-amber-200 bg-black/30 px-1.5 py-0.5 rounded-full">
-                      Antônio Santos
+                      Luca Santos
                     </span>
                   </div>
 
@@ -3627,11 +4098,14 @@ export const PlayablePrototypeSection: React.FC = () => {
                     <h3 className="text-xs font-black text-white tracking-widest uppercase font-mono">
                       INVENTÁRIO
                     </h3>
-                    <span className="text-[9px] text-slate-400 hidden sm:inline">
-                      Reorganize livremente arrastando entre slots ou solte fora da janela para dropar
+                    <span className="text-[9px] text-emerald-300 bg-[#132b1c] px-2 py-0.5 rounded border border-emerald-700/50 font-mono">
+                      Terreno limpo: <strong>{obstaclesCount.cleared}</strong> / {obstaclesCount.total}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 text-[9px] font-mono">
+                    <span className="text-amber-300 bg-[#3a280a] px-2 py-0.5 rounded border border-amber-600/50">
+                      🪙 <strong>{goldOuros.toLocaleString('pt-BR')}</strong> Ouros
+                    </span>
                     <span className="text-emerald-300 bg-[#132b1c] px-2 py-0.5 rounded border border-emerald-700/50">
                       Espaços: <strong>{inventory.length}</strong> / {maxBackpackSlots}
                     </span>
@@ -4094,7 +4568,7 @@ export const PlayablePrototypeSection: React.FC = () => {
                     <div className="bg-[#141d2a] p-2 rounded-lg border border-[#223146] flex items-center justify-between">
                       <div>
                         <div className="font-bold text-amber-400 text-[11px]">Ação da Mão Direita</div>
-                        <div className="text-[10px] text-slate-400">Ataque com espada, enxada, regador</div>
+                        <div className="text-[10px] text-slate-400">Foice, ancinho, machado, picareta, enxada, regador</div>
                       </div>
                       <div className="font-mono font-bold text-amber-300 text-xs bg-black/40 px-2 py-1 rounded border border-white/10">
                         LMB (Esq)
@@ -4105,7 +4579,7 @@ export const PlayablePrototypeSection: React.FC = () => {
                     <div className="bg-[#141d2a] p-2 rounded-lg border border-[#223146] flex items-center justify-between">
                       <div>
                         <div className="font-bold text-cyan-400 text-[11px]">Ação da Mão Esquerda</div>
-                        <div className="text-[10px] text-slate-400">Lanterna, escudo, comida, semente</div>
+                        <div className="text-[10px] text-slate-400">Lanterna, escudo, comida, semente/adubo</div>
                       </div>
                       <div className="font-mono font-bold text-cyan-300 text-xs bg-black/40 px-2 py-1 rounded border border-white/10">
                         RMB (Dir)
@@ -4127,7 +4601,7 @@ export const PlayablePrototypeSection: React.FC = () => {
                     <div className="bg-[#141d2a] p-2 rounded-lg border border-[#223146] flex items-center justify-between">
                       <div>
                         <div className="font-bold text-white text-[11px]">Interação & Pegar Item</div>
-                        <div className="text-[10px] text-slate-400">Colher, placas, baú ou pegar do chão</div>
+                        <div className="text-[10px] text-slate-400">Baú, Banca (Ouros), placas, colher, chão</div>
                       </div>
                       <div className="font-mono font-bold text-emerald-400 text-xs bg-black/40 px-2 py-1 rounded border border-white/10">
                         Tecla E
@@ -4237,13 +4711,13 @@ export const PlayablePrototypeSection: React.FC = () => {
                 </div>
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-amber-200 tracking-wide font-mono uppercase flex items-center gap-2">
-                    <span>Baú Rústico da Fazenda</span>
+                    <span>Baú Inicial de Antônio Santos</span>
                     <span className="text-[10px] bg-amber-950/80 text-amber-300 border border-amber-700/50 px-2 py-0.5 rounded font-sans font-normal">
-                      Capacidade Máx: 48 por slot
+                      Legado do Avô · Máx 48/slot
                     </span>
                   </h2>
                   <div className="text-[11px] text-amber-400/70">
-                    Armazene colheitas de milho, ferramentas e mantimentos com segurança na varanda
+                    Retire as 6 ferramentas básicas iniciais deixadas pelo avô e armazene recursos com segurança
                   </div>
                 </div>
               </div>
@@ -4461,6 +4935,182 @@ export const PlayablePrototypeSection: React.FC = () => {
                 className="px-4 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 font-mono shadow transition-colors cursor-pointer"
               >
                 Fechar Baú [ESC]
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal da Banca Rural de Suprimentos & Venda (Economia em OUROS) */}
+      {isShopOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 animate-in fade-in duration-150 select-none">
+          <div className="bg-[#0e1512] border-2 border-[#2a4a38] rounded-2xl w-full max-w-3xl shadow-2xl overflow-hidden flex flex-col">
+            {/* Header */}
+            <div className="flex items-center justify-between px-5 py-3 border-b border-[#1f3729] bg-[#0a100d]">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-[#162b20] border border-[#2f5a42] flex items-center justify-center text-amber-400">
+                  <Store className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-emerald-100 tracking-wide font-mono uppercase flex items-center gap-2">
+                    <span>Banca Rural de Suprimentos</span>
+                    <span className="text-[10px] bg-amber-950/90 text-amber-300 border border-amber-600/50 px-2 py-0.5 rounded font-mono">
+                      Saldo: {goldOuros.toLocaleString('pt-BR')} Ouros
+                    </span>
+                  </h2>
+                  <div className="text-[11px] text-emerald-300/75">
+                    Compre sementes, adubo opcional e suprimentos com Ouros, ou venda colheitas e recursos (valores provisórios)
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  setIsShopOpen(false);
+                  playSfx('click');
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#193024] transition-colors cursor-pointer"
+                title="Fechar Banca [ESC]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Abas Comprar / Vender */}
+            <div className="flex items-center justify-between border-b border-[#1f3729] bg-[#111b16] px-5 pt-2">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setShopTab('buy');
+                    playSfx('click');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-t-lg text-xs font-bold font-mono cursor-pointer transition-all ${
+                    shopTab === 'buy'
+                      ? 'bg-[#172820] text-amber-300 border-t-2 border-amber-400 border-x border-[#2a4a38]'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  🌱 Comprar Suprimentos
+                </button>
+                <button
+                  onClick={() => {
+                    setShopTab('sell');
+                    playSfx('click');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-t-lg text-xs font-bold font-mono cursor-pointer transition-all ${
+                    shopTab === 'sell'
+                      ? 'bg-[#172820] text-emerald-300 border-t-2 border-emerald-400 border-x border-[#2a4a38]'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  🪙 Vender Colheita & Recursos
+                </button>
+              </div>
+              <span className="text-[10px] font-mono text-slate-400 pb-1">
+                Mochila: {inventory.length}/{maxBackpackSlots} slots
+              </span>
+            </div>
+
+            {/* Conteúdo */}
+            <div className="p-4 sm:p-5 max-h-[60vh] overflow-y-auto space-y-2.5 bg-[#0c120f]">
+              {shopTab === 'buy' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {VILLAGE_SHOP_ITEMS.map((shopItem) => {
+                    const canAfford = goldOuros >= shopItem.priceOuros;
+                    return (
+                      <div
+                        key={shopItem.id}
+                        className="bg-[#131e19] border border-[#243d30] rounded-xl p-3 flex items-center justify-between gap-2.5"
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span className="text-2xl shrink-0">{shopItem.icon}</span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">{shopItem.name}</div>
+                            <div className="text-[10px] text-emerald-300/75 font-mono">{shopItem.category}</div>
+                            <div className="text-[10.5px] text-slate-400 line-clamp-2 mt-0.5">
+                              {shopItem.description}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => buyShopItem(shopItem)}
+                          disabled={!canAfford}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold shrink-0 transition-all cursor-pointer border ${
+                            canAfford
+                              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300 shadow'
+                              : 'bg-slate-800/60 text-slate-500 border-slate-700 cursor-not-allowed'
+                          }`}
+                        >
+                          {shopItem.priceOuros} Ouros
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {inventory.filter((i) => (i.sellValueOuros || 0) > 0).length === 0 ? (
+                    <div className="text-center py-10 text-xs text-slate-400 italic">
+                      Nenhum item vendável na mochila no momento. Colha plantações ou limpe recursos da fazenda!
+                    </div>
+                  ) : (
+                    inventory
+                      .filter((i) => (i.sellValueOuros || 0) > 0)
+                      .map((item) => (
+                        <div
+                          key={item.id}
+                          className="bg-[#131e19] border border-[#243d30] rounded-xl p-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="text-2xl shrink-0">{item.icon}</span>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white flex items-center gap-2">
+                                <span>{item.name}</span>
+                                <span className="text-[10px] font-mono bg-black/50 text-amber-300 px-1.5 py-0.5 rounded">
+                                  x{item.count}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-emerald-300 font-mono">
+                                Valor unitário: {item.sellValueOuros} Ouros
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              onClick={() => sellInventoryItem(item.id, 1)}
+                              className="px-2.5 py-1 rounded text-[11px] font-mono font-bold bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer"
+                            >
+                              Vender 1 (+{item.sellValueOuros})
+                            </button>
+                            {item.count > 1 && (
+                              <button
+                                onClick={() => sellInventoryItem(item.id, item.count)}
+                                className="px-2.5 py-1 rounded text-[11px] font-mono font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                              >
+                                Tudo (+{item.count * (item.sellValueOuros || 0)})
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3 border-t border-[#1f3729] bg-[#0a100d] flex items-center justify-between">
+              <span className="text-xs text-slate-400">
+                Moeda oficial: <strong className="text-amber-300 font-mono">Ouros</strong> · Colheitas registradas: {cornHarvested}
+              </span>
+              <button
+                onClick={() => {
+                  setIsShopOpen(false);
+                  playSfx('click');
+                }}
+                className="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-mono shadow transition-colors cursor-pointer"
+              >
+                Fechar Banca [ESC]
               </button>
             </div>
           </div>
